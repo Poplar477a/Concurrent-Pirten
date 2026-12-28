@@ -1,4 +1,4 @@
-# Pirten for Codex 1.2.0
+# Pirten for Codex 1.3.0
 
 面向 Windows 的独立 Codex 插件。Codex 主会话理解需求、拆分任务、排障、审阅交接和回收补丁。执行端使用独立 codex exec，禁用子代理。无需额外编排服务。插件由技能触发，不会全局拦截其他 Codex 会话，也不包含 Web 面板和账户导入功能。目录遵循 [OpenAI 插件打包说明](https://developers.openai.com/plugins/build/plugins)。
 
@@ -107,6 +107,18 @@ Get-ChildItem -LiteralPath $BatchDir -Filter '*.patch' | ForEach-Object { git ap
 git -C $Repo diff --cached --check
 git -C $Repo diff --cached --stat
 ~~~
+
+## 同文件分阶段接续
+
+计划中多个任务需要修改同一路径时，按原顺序分阶段执行。plan 返回 waves、dependencies 和当前阶段实际并发上限。编号从 1 开始，相对于本次待办清单。不同路径仍可并行。大小写歧义、文件与目录冲突、同文件重复目标会被拒绝。每一阶段均需审查。run 不会自动启动下一阶段。
+
+handoff 返回 remaining、验收要求和审计证据。主控核实完成后，按原授权执行 apply。插件先在独立 Git 索引重放整批补丁，再检查真实暂存树。主控仍需执行项目回归。验收通过且允许提交时，在原基线上提交本批改动。仅在有剩余任务且授权有效时执行下一步。
+
+~~~powershell
+& $Tool --repo $Repo --batch $Review.batch --receipt $Review.receipt next
+~~~
+
+下一阶段要求工作树干净，最新提交的唯一父提交为原基线，当前提交树与审计树完全相同。复查交接、补丁、队列摘要、模式和镜像。短会话或异常不能直接推进队列。基线有变化时保留成果，由主控重新核实未完成项。每次接续读取新批次的交接和回执。
 
 ## 预算与证据
 

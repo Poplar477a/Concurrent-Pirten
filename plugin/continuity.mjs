@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto'
+import {eligibleLength} from './handoff.mjs'
 import {touches,replan} from './baseline.mjs'
-import {capacity,dispatchNumbers,groupIntent,groupLayout} from './mediation.mjs'
+import {capacity,dispatchNumbers,groupIntent,groupLayout,fileWaves,compileSeries} from './mediation.mjs'
 import {cancelledAfter,validateExpansion} from './parallel-intent.mjs'
 import {fail} from './safety.mjs'
 
@@ -34,7 +35,7 @@ export function requireSettled(r,s,head){
     fail('PREVIOUS_UNSETTLED','上一批仍在执行或存在异常','核对原批次状态和审计，禁止复投')
  if(s.jobs.some(m=>m.completion?.source!=='worker'||m.completion.state!=='complete'))
     fail('ASSESSMENT_REQUIRED','上一批尚未逐项确认完成','按 assessment.next 核对交接并处理未完成项，不能强行通过')
- if(s.jobs.some(m=>m.lengthState!=='ready'))
+ if(s.jobs.some(m=>!eligibleLength(m)))
     fail('SERIES_BUDGET','上一批触发调用预算保护，暂停新增派发','保留真实交付结论，不补投')
  if(!r.published||!r.next||r.next.head!==head||!head||head===r.head)
     fail('STALE_BASE','当前工作区与上批合并版本不一致','先核对工作区最新基线，禁止从过期版本继续')
@@ -72,7 +73,13 @@ export function makeBatch({ctx,r,active,previous,policy,jobs,compilePlan,changes
    jobs=queue.remaining
  }else if(queue?.remaining.length){
    // On recheck a job already satisfied externally may be omitted, never added.
-   const key=t=>JSON.stringify(t.files)
+   const key=t=>JSON.stringify(queue.ordered?[t.task,t.files,t.acceptance]:t.files)
+   if(queue.ordered&&Array.isArray(jobs)){
+     const selected=new Set(jobs.map(key))
+     const ordered=queue.remaining.map(key).filter(k=>selected.has(k))
+     if(JSON.stringify(ordered)!==JSON.stringify(jobs.map(key)))
+       fail('PLAN_PINNED','依赖顺序或任务内容变化','核对原清单并保留未完成的原任务')
+   }
    const pinned=new Set(queue.remaining.map(key))
    const included=new Set((Array.isArray(jobs)?jobs:[]).map(key))
    if(!affected||!rechecked||!included.size||[...included].some(k=>!pinned.has(k))||
@@ -87,7 +94,7 @@ export function makeBatch({ctx,r,active,previous,policy,jobs,compilePlan,changes
  const batch=previous&&!newTurn?(queue?.batch||1)+1:1
  const limit=Math.min(active.limit,policy.width)
  if(newTurn){
-   const proposed=compilePlan(r.project,jobs).tasks.map(compact)
+   const proposed=compileSeries(r.project,jobs,compilePlan,fileWaves(jobs,limit)).map(compact)
    // Old work constrains replay, but does not consume the new turn's capacity.
    for(const old of prior.filter(t=>!t.retired))for(const job of proposed)validateExpansion([old],[job],1)
    return makeBatch({ctx,r,active,policy,jobs,compilePlan,changes,rechecked,previous:null,newTurn:false,linkedId:r.id})
@@ -96,21 +103,28 @@ export function makeBatch({ctx,r,active,previous,policy,jobs,compilePlan,changes
  if(layout&&jobs.length>limit)fail('GROUP_CAPACITY','一次派发的任务超过当前并发上限','保留原分组，按实际可用额度核对并发，不自动改为串行或切换账号')
  if(!Number.isInteger(limit)||limit<1||prior.length+jobs.length>policy.total||batch>policy.batches)
     fail('FANOUT','超出本轮任务总数或批次数限制','保持原范围并汇报已完成工作')
- const proposed=compilePlan(r.project,jobs).tasks
+ const schedule=fileWaves(jobs,limit)
+ if(layout&&schedule.dependencies.length)fail('PLAN_OVERLAP','同时启动的分组不能共享写入文件','由主控合并相关任务或重新划分独占文件')
+ const proposed=compileSeries(r.project,jobs,compilePlan,schedule)
  if(!rechecked&&proposed.some(t=>touches(changes,t.owned_files)))replan(changes,jobs)
- validateExpansion(prior.filter(t=>!t.retired),proposed.map(compact),policy.total-prior.length)
+ const frozen=!!queue?.ordered&&!!queue.remaining?.length&&(!!ctx.args?.nextBatch||affected&&rechecked)
+ const historyLive=prior.filter(t=>!t.retired)
+ if(!frozen&&schedule.dependencies.length)
+   for(const t of proposed)validateExpansion(historyLive,[compact(t)],policy.total-prior.length)
+ validateExpansion(historyLive,proposed.map(compact),policy.total-prior.length,frozen||schedule.dependencies.length>0)
  if(previous&&!ctx.args?.nextBatch&&!queue?.remaining?.length){
    const scopes=new Set(queue?.scopes||previous.w.tasks.flatMap(t=>t.owned_files.map(scopeFor)))
    if(proposed.some(t=>t.owned_files.some(f=>!scopes.has(scopeFor(f)))))
      fail('SERIES_SCOPE','补充分工超出本轮已登记的目录或文件类型','保留已合并成果，不自行扩大范围')
  }
- const current=jobs.slice(0,limit),remaining=jobs.slice(limit).map(({task,files,acceptance})=>({task,files,acceptance}))
+ const first=new Set(schedule.waves[0])
+ const current=jobs.filter((_,i)=>first.has(i)),remaining=jobs.filter((_,i)=>!first.has(i)).map(({task,files,acceptance})=>({task,files,acceptance}))
  const fixed=!!layout||!!queue?.fixed||remaining.length>0||prior.length+jobs.length===policy.total||batch===policy.batches
  const scopes=queue?.scopes||[...new Set((previous?.w.tasks||proposed).flatMap(t=>t.owned_files.map(scopeFor)))]
- if(remaining.length>(policy.batches-batch)*limit)fail('FANOUT','剩余任务超过可用批次的容量')
- const sequence={policy:layout?{...policy,group:{size:layout.size,groups:layout.groups}}:policy,prior,remaining,batch,fixed,scopes}
+ if(schedule.waves.length>policy.batches-batch+1)fail('FANOUT','剩余任务超过可用批次的容量')
+ const sequence={ordered:frozen||schedule.dependencies.length>0,policy:layout?{...policy,group:{size:layout.size,groups:layout.groups}}:policy,prior,remaining,batch,fixed,scopes}
  const progress={...(layout?{layout}:{}),batch,previous:prior.length,size:current.length,remaining:remaining.length,
-    total:prior.length+jobs.length,limit,fixed}
+    total:prior.length+jobs.length,limit,fixed,dependencies:schedule.dependencies,currentItems:[...first].map(i=>i+1)}
  return {current,sequence,progress,layout,previousId:previous?r.id:linkedId,account:active.account,provider:active.provider}
 }
 export function progressView(r,s){

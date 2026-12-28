@@ -95,6 +95,34 @@ test('handoff author, assessment, Git and budget stay separate',()=>{
    assert.equal(progressView(r,bad).action,'hold')
  }
 })
+test('verified completed warnings allow new work, incomplete evidence still holds the queue',()=>{
+ const r={id:'id',published:true,next:{head:'b'},head:'a'}
+ const ok={exit:0,sealed:true,archived:true,gitAudit:'verified',rulesVerified:true,lengthState:'handoff',
+   completion:{source:'worker',state:'complete'},governor:'handoff',usageHealthy:true,calls:68,peakInput:9000,pendingTools:0,unmatchedTools:0}
+ const check=change=>requireSettled(r,{status:'finished',jobs:[...Array(31).fill({...ok,lengthState:'ready',governor:'normal',calls:23}),{...ok,...change}]},'b')
+ check({})
+ check({calls:42,peakInput:180000})
+ check({calls:75,governor:'commit'})
+ for(const bad of [{calls:17},{calls:86},{peakInput:225000},{pendingTools:1},{unmatchedTools:1},{usageHealthy:undefined},
+    {governor:'stop'},{completion:{state:'continue',source:'worker'}},{lengthState:'short'}])assert.throws(()=>check(bad))
+})
+test('exact file dependencies, transitive order and independent capacity',()=>{
+ const jobs=[job(1),{...job(2),files:[...job(1).files,...job(2).files]},job(3),{...job(4),files:job(2).files}]
+ const first=plan(jobs)
+ assert.deepEqual(first.current,[jobs[0],jobs[2]])
+ assert.deepEqual(first.progress.dependencies,[{item:2,after:[1]},{item:4,after:[2]}])
+ const second=next(first)
+ assert.deepEqual(second.current,[jobs[1]])
+ assert.deepEqual(next(second).current,[jobs[3]])
+ assert.throws(()=>plan(jobs,{policy:{...policy,batches:2}}),{code:'FANOUT'})
+ assert.throws(()=>plan([job(1),job(1)]),{code:'TASK_DUPLICATE'})
+ assert.throws(()=>next(first,{changes:job(1).files}),{code:'BASE_REPLAN'})
+ const altered={previous:previous(first),changes:job(1).files,rechecked:true}
+ assert.throws(()=>plan([jobs[3],jobs[1]],altered),{code:'PLAN_PINNED'})
+ assert.deepEqual(plan([jobs[1],jobs[3]],altered).current,[jobs[1]])
+ assert.deepEqual(plan([jobs[3]],altered).current,[jobs[3]])
+ assert.throws(()=>plan([job(1),{...job(2),files:['SRC/probe_1.rs']}]))
+})
 test('only proven publications from this workspace may advance a stale session',()=>{
  const r={workspace:'abc',head:'1'.repeat(40)}
  const a={...r,id:'2'.repeat(64),published:true,next:{source:'/audit/'+'2'.repeat(64)+'/combined',head:'2'.repeat(40)}}

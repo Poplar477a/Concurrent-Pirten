@@ -1,3 +1,4 @@
+import {eligibleLength} from './handoff.mjs'
 import {fail} from './safety.mjs'
 import {createHash} from 'node:crypto'
 
@@ -16,7 +17,7 @@ export function classify(r,s){
       m.providerDenied||m.cleanupError||m.executionError||m.outside!==0||!draft&&(m.uncommitted!==false||m.dirtyCount!==0)||
       m.readError||m.malformedRecords||m.notStarted||m.running||m.governor==='stop'||m.governor==='invalid')
       blocked('存在未封存、未核实、越界、限流或无法验证的改动')
-   if(m.exit===0&&m.archived&&m.gitAudit==='verified'&&!m.error&&m.completion?.source==='worker'&&m.completion.state==='complete'&&m.lengthState==='ready'){
+   if(m.exit===0&&m.archived&&m.gitAudit==='verified'&&!m.error&&m.completion?.source==='worker'&&m.completion.state==='complete'&&eligibleLength(m)){
      accepted.push(m.slot)
    }else if(m.exit===1&&m.gitAudit==='review'&&m.error?.code==='STREAM_INTERRUPTED'&&m.error.stage==='transport'&&
       m.streamFailure&&m.flags?.includes('stream_interrupted')&&m.flags.every(x=>noChange.has(x)||draft&&x==='dirty')&&

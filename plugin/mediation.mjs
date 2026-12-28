@@ -96,7 +96,31 @@ export function reviews(session,request,topics){
 export function planNext(ctx){
  return !ctx.previewed&&ctx.inspections>8&&/(?:预检|拆分|分工|派发计划|并行计划)/.test(ctx.request)&&!/(?:详细|深入|逐行|全面|穷举|仔细|完整阅读)/.test(ctx.request)
 }
-export function preflight(r,args,request,limit,plan){
+// Only exact file identities can form a dependency. Never relax the executor.
+export function fileWaves(jobs,width){
+ if(!Number.isInteger(width)||width<1)fail('FANOUT','没有可用的任务容量')
+ const last=new Map(),waves=[],dependencies=[]
+ for(const [i,job] of jobs.entries()){
+   if(!Array.isArray(job?.files))fail('TASK_REQUIRED','每项需要具体文件范围')
+   const parents=[...new Set(job.files.map(f=>last.get(f)).filter(Boolean))]
+   let wave=Math.max(0,...parents.map(p=>p.wave+1))
+   while(waves[wave]?.length>=width)wave++
+   waves[wave]??=[]
+   waves[wave].push(i)
+   if(parents.length)dependencies.push({item:i+1,after:parents.map(p=>p.item)})
+   for(const file of job.files)last.set(file,{wave,item:i+1})
+ }
+ return {waves,dependencies}
+}
+export function compileSeries(project,jobs,plan,schedule){
+ if(!schedule.dependencies.length)return plan(project,jobs).tasks
+ // Compile every task now, including deferred work. Real waves are compiled again on dispatch.
+ const tasks=jobs.map(j=>plan(project,[j]).tasks[0])
+ validateExpansion([],tasks,32,true)
+ for(const ids of schedule.waves)plan(project,ids.map(i=>jobs[i]))
+ return tasks
+}
+export function preflight(r,args,request,limit,plan,ordered=false){
  const review=args.topics!==undefined
  if(review&&args.tasks!==undefined)fail('MIXED_SCOPE','复核和开发分开规划')
  const jobs=review?reviews(r.session,'仅预检复核分工',args.topics):args.tasks
@@ -107,7 +131,8 @@ export function preflight(r,args,request,limit,plan){
    for(const f of j.files){
      if(typeof f!=='string'||!/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)*$/.test(f)||protectedPath(f))fail('INVALID_PATH','请从项目内选择独占源码文件')
      const p=f.toLowerCase()
-     for(const [other,owner] of paths)if(p===other||p.startsWith(other+'/')||other.startsWith(p+'/'))
+     for(const [other,owner] of paths)if((p===other||p.startsWith(other+'/')||other.startsWith(p+'/'))&&
+       !(ordered&&!review&&owner!==i+1&&jobs[owner-1].files.includes(f)))
        fail('PLAN_OVERLAP','第 '+owner+' 项和第 '+(i+1)+' 项范围重叠 '+cleanPath(f),'合并同文件工作或分阶段处理，再次预检')
      paths.set(p,i+1)
    }
@@ -119,8 +144,9 @@ export function preflight(r,args,request,limit,plan){
       !review&&(goal.replace(/\s/g,'').length<10||proof.length<10||!/(?:测试|验证|pytest|unittest|test\b)/i.test(proof)))
      fail('SHORT_TASK','第 '+(i+1)+' 项缺少独立的工程工作或可执行验收','主智能体就地处理小任务。有关联的开发与边界验证可合并预检，不能填充调用。')
  }
- const w=plan(r.project,jobs)
- validateExpansion([],w.tasks,32)
+ const schedule=fileWaves(jobs,32)
+ const tasks=compileSeries(r.project,jobs,plan,schedule)
+ validateExpansion([],tasks,32,ordered&&!review)
  const max=Math.min(limit,capacity(request,!!r.blank),r.blank?r.proposal?.ceiling??32:32)
  const layout=r.blank?undefined:groupLayout(request,jobs.length,limit)
  return {status:'preview',dispatched:false,channel:'pirten',minimumCalls:18,parallelCeiling:max,mode:review?'review':'develop',count:jobs.length,limit,
@@ -133,7 +159,8 @@ export function diagnosis(s){
  const problems=jobs.filter(m=>m.error||m.gitAudit==='review'||m.notStarted||m.exit>0||m.providerDenied).map(m=>({
     item:Number(m.slot?.slice(4)),phase:m.phase,exit:m.exit,signal:m.signal,calls:m.calls,
     commits:m.commitCount,clean:m.uncommitted===false,sealed:m.sealed,changed:m.changed,uncommitted:m.uncommitted,outside:m.outside,archived:m.archived,gitAudit:m.gitAudit,
-    providerStatus:m.providerDenied,error:m.error,notStarted:m.notStarted
+    budget:m.governor,pendingTools:m.pendingTools,unmatchedTools:m.unmatchedTools,usageHealthy:m.usageHealthy,
+    handoff:m.completion?.state,providerStatus:m.providerDenied,error:m.error,notStarted:m.notStarted
  }))
  const limited=problems.some(m=>m.providerStatus===429||m.error?.status===429)
  return {status:s.status,counts:s.counts,length:s.length,problems,pause:s.pause,error:s.error,inspection:s.inspection,

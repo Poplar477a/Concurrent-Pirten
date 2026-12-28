@@ -30,25 +30,43 @@ def boundary(name):
         and p.lower() not in {"pirten-sources.json",".git",".agents",".codex",".secrets",".ssh",".aws","node_modules","__pycache__","auth.json","credentials.json"}
         and not p.lower().startswith((".env","handoff-"))
         and not p.lower().endswith((".dpapi",".key",".pfx",".pem",".p12")) for p in parts),"PROTECTED_PATH")
-def validate(plan,limit):
+def schedule(plan,limit):
     jobs=plan["tasks"]
     check(isinstance(jobs,list) and 1<=len(jobs)<=32,"TASK_COUNT")
     n=plan.get("parallel",len(jobs))
     check(type(n)==int and 1<=n<=32,"INVALID_PARALLEL")
-    owned=set()
-    for job in jobs:
+    owned,dirs,latest,levels,edges={},{},{},[],[]
+    for i,job in enumerate(jobs):
         check(set(job)=={"task","files","acceptance"} and isinstance(job["files"],list) and 1<=len(job["files"])<=48,"TASK_SHAPE")
         check(all(isinstance(job[k],str) and 10<=len(job[k].strip())<=4000 for k in ("task","acceptance"))
           and re.search("测试|验证|test|check",job["acceptance"],re.I)
           and not re.search("仅查看版本|只打印|凑轮|刷量|仅探活",job["task"]),"SHORT_TASK")
         txt=job["task"]+"\n"+job["acceptance"]
         check(not SECRET.search(txt.encode()) and not re.search(r"(?i)git\s+(?:clone|fetch|pull|push)|codex\s+exec|docker\s+exec|[A-Z]:[\\/]|/mnt/|打印环境变量|读取密钥",txt),"TASK_DENIED")
+        parents=set()
         for name in job["files"]:
             boundary(name)
             key=name.casefold()
-            check(not any(k==key or k.startswith(key+"/") or key.startswith(k+"/") for k in owned),"FILE_OVERLAP")
-            owned.add(key)
-    return min(n,len(jobs),limit)
+            parts=name.split("/")
+            for j in range(1,len(parts)):
+                parent="/".join(parts[:j])
+                folded=parent.casefold()
+                check(folded not in owned and dirs.setdefault(folded,parent)==parent,"FILE_OVERLAP")
+            check(key not in dirs and owned.setdefault(key,name)==name,"FILE_OVERLAP")
+            if key in latest:
+                prior=latest[key]
+                check(prior!=i,"FILE_OVERLAP")
+                check(not any(name in old["files"] and old["task"].strip().casefold()==job["task"].strip().casefold()
+                              for old in jobs[:i]),"TASK_DUPLICATE")
+                parents.add(prior)
+            latest[key]=i
+        levels.append(max((levels[j]+1 for j in parents),default=0))
+        if parents:edges.append({"item":i+1,"after":[p+1 for p in sorted(parents)]})
+    waves=[[i+1 for i,v in enumerate(levels) if v==level] for level in range(max(levels)+1)]
+    return dict(parallel=min(n,len(waves[0]),limit),waves=waves,dependencies=edges)
+
+def validate(plan,limit):
+    return schedule(plan,limit)["parallel"]
 
 def snapshot(repo,base):
     meta=git(repo,"ls-tree","-rlz",base)
@@ -156,6 +174,18 @@ def execute(data,cfg,smoke,progress=None):
             timer.cancel()
             if proc.poll() is None:proc.kill()
 
+def replay_tree(repo,base,combined):
+    # Verify the combined diff against a separate index before touching the real worktree.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="pirten-review-") as tmp:
+        env=dict(os.environ,GIT_INDEX_FILE=str(Path(tmp)/"index"))
+        def isolated(*args,content=b""):
+            return command(["git","-c","core.hooksPath="+os.devnull,"-c","core.fsmonitor=false",
+                            "-C",str(repo),*args],content,env=env)
+        isolated("read-tree",base)
+        isolated("apply","--cached","-",content=combined)
+        return isolated("write-tree").decode().strip()
+
 def audit(repo,patch,owned,check_index=True):
     check(patch and len(patch)<=4194304 and not SECRET.search(patch),"EMPTY_OR_SENSITIVE_PATCH")
     check(not re.search(rb"(?m)^(?:new file mode|new mode|deleted file mode) (?:120000|160000)",patch),"INVALID_MODE")
@@ -210,10 +240,17 @@ def doctor(cfg):
         (os.name=="nt" and (HOME/"free.dpapi").is_file())),"cli":True}
 
 def run(repo,state,cfg,plan,smoke,parent=None):
-    n=validate(plan,cfg["limit"])
+    layout=schedule(plan,cfg["limit"])
+    n=layout["parallel"]
+    ids=layout["waves"][0]
+    original=plan["tasks"]
+    remaining=[j for i,j in enumerate(original,1) if i not in ids]
+    deferred={"parallel":plan.get("parallel",len(original)),"tasks":remaining} if remaining else None
+    plan={"tasks":[original[i-1] for i in ids]}
     doctor(cfg)
     clean(repo)
     base=head(repo)
+    if parent and parent.get("continuation"):check(parent["head"]==base,"BASE_CHANGED")
     data=snapshot(repo,base)
     check(len(data)*n<=768*1024*1024,"REDUCE_PARALLEL")
     if not smoke:
@@ -224,6 +261,10 @@ def run(repo,state,cfg,plan,smoke,parent=None):
     stop=threading.Event()
     report={"batch":batch.name,"parent":parent,"base":base,"mode":cfg["mode"],"parallel":n,"smoke":smoke,
             "tasks":[dict(job,state="queued") for job in plan["tasks"]]}
+    report.update(image=cfg.get("image"),currentItems=ids,dependencies=layout["dependencies"],remaining=len(remaining))
+    if deferred:
+        write(batch/"remaining.json",deferred)
+        report["queueDigest"]=sha((batch/"remaining.json").read_bytes())
     mutex=threading.Lock()
     def update(i,**kwargs):
         with mutex:
@@ -249,9 +290,9 @@ def run(repo,state,cfg,plan,smoke,parent=None):
                 meter=safe_meter(result["budget"])
                 update(i,budget=meter)
                 if not smoke:
-                    if meter["stage"]=="stop":result["error"]=result.get("error") or "BUDGET_STOP"
+                    if meter["stage"]=="stop" or meter["calls"]>=86 or meter["peak"]>=225000:result["error"]=result.get("error") or "BUDGET_STOP"
                     if meter["pendingTools"] or meter["unmatchedTools"]:result["error"]=result.get("error") or "TOOL_RESULT_PENDING"
-                    if not meter["usageHealthy"] or meter["stage"] in ("invalid","offline") or meter["calls"]!=result.get("calls"):
+                    if not meter["usageHealthy"] or not meter["calls"] or not meter["peak"] or meter["stage"] in ("invalid","offline") or meter["calls"]!=result.get("calls"):
                         result["error"]=result.get("error") or "TELEMETRY_UNAVAILABLE"
             elif not smoke:
                 result["error"]=result.get("error") or "TELEMETRY_UNAVAILABLE"
@@ -290,7 +331,7 @@ def code(e):
     if isinstance(e,FileNotFoundError):return "MISSING_FILE_OR_TOOL"
     return type(e).__name__
 
-def records(repo,state,args):
+def records(repo,state,args,cfg=None):
     action=args.action
     key=args.batch or (read(state/"latest.json") if (state/"latest.json").exists() else None)
     if not key and action=="status":return {"state":"idle"}
@@ -321,7 +362,32 @@ def records(repo,state,args):
         if entry.get("patch"):
             check(sha((batch/("task%d.patch"%i)).read_bytes())==entry["patch"],"PATCH_CHANGED")
         notes.append(body)
-    proof=sha((json.dumps(report)+json.dumps(notes)).encode())
+    def digest(row):
+        return sha((json.dumps(row)+json.dumps(notes)).encode())
+    original={k:v for k,v in report.items() if k not in ("applied","appliedTree")}
+    proof=digest(original)
+    if action=="next":
+        check(key==read(state/"latest.json") and report.get("applied") and report.get("remaining"),"NO_PENDING_QUEUE")
+        check(not args.value and report["mode"]==cfg["mode"] and report.get("image")==cfg.get("image"),"PLAN_CHANGED")
+        check(args.receipt==proof and read(batch/"read.json")==proof,"READ_HANDOFF")
+        check(all(t.get("handoffExists") and not t["short"] and t["state"]=="review" and not t.get("error")
+                  for t in report["tasks"]),"REVIEW_REQUIRED")
+        queued=(batch/"remaining.json").read_bytes()
+        check(sha(queued)==report["queueDigest"],"PLAN_CHANGED")
+        plan=json.loads(queued)
+        clean(repo)
+        current=head(repo)
+        check(git(repo,"rev-list","--parents","-1",current).decode().split()==[current,report["base"]]
+              and git(repo,"rev-parse",current+"^{tree}").decode().strip()==report["appliedTree"],"BASE_CHANGED")
+        verified=[]
+        for i,t in enumerate(report["tasks"],1):
+            patch=(batch/("task%d.patch"%i)).read_bytes()
+            check(sha(patch)==t["patch"],"PATCH_CHANGED")
+            audit(repo,patch,t["files"],check_index=False)
+            verified.append(patch)
+        check(replay_tree(repo,report["base"],b"".join(verified))==report["appliedTree"],"INDEX_CHANGED")
+        return run(repo,state,cfg,plan,False,dict(batch=key,base=report["base"],head=current,
+                   applied=True,baseChanged=True,continuation=True))
     if action=="verify-read":
         check((batch/"read.json").exists() and read(batch/"read.json")==proof,"READ_HANDOFF")
         return proof
@@ -330,7 +396,8 @@ def records(repo,state,args):
         write(batch/"read.json",proof)
         return {"batch":key,"handoffs":notes,"receipt":proof,"base":report["base"],
                 "baseChanged":head(repo)!=report["base"],"parent":report.get("parent"),
-                "evidence":[{k:t.get(k) for k in ("state","error","budget","changed","patch","handoffExists")} for t in report["tasks"]]}
+                "remaining":report.get("remaining",0),"dependencies":report.get("dependencies",[]),
+                "evidence":[{k:t.get(k) for k in ("state","error","budget","changed","patch","handoffExists","short","acceptance","files")} for t in report["tasks"]]}
     check(not report.get("applied") and report.get("pendingReview"),"UNSETTLED")
     check((batch/"read.json").exists() and read(batch/"read.json")==args.receipt==proof,"READ_HANDOFF")
     check(head(repo)==report["base"],"BASE_CHANGED")
@@ -342,11 +409,16 @@ def records(repo,state,args):
         audit(repo,b,entry["files"])
         patches.append(b)
     combined=b"".join(patches)
+    expected=replay_tree(repo,report["base"],combined)
+    check(head(repo)==report["base"],"BASE_CHANGED")
+    clean(repo)
     git(repo,"apply","--check","--index","-",content=combined)
     git(repo,"apply","--index","-",content=combined)
+    report["appliedTree"]=git(repo,"write-tree").decode().strip()
+    check(report["appliedTree"]==expected,"INDEX_CHANGED")
     report["applied"]=True
     write(batch/"status.json",report)
-    return {"batch":key,"applied":True,"committed":False}
+    return {"batch":key,"applied":True,"committed":False,"remaining":report.get("remaining",0),"receipt":proof}
 
 def main():
     p=argparse.ArgumentParser()
@@ -354,7 +426,7 @@ def main():
     p.add_argument("--batch")
     p.add_argument("--receipt")
     p.add_argument("--image")
-    p.add_argument("action",choices=["source","init","limit","credential","doctor","plan","run","status","recover","handoff","apply","smoke","resume-quota"])
+    p.add_argument("action",choices=["source","init","limit","credential","doctor","plan","run","status","recover","handoff","apply","next","smoke","resume-quota"])
     p.add_argument("value",nargs="?")
     p.add_argument("extra",nargs="*")
     args=p.parse_args()
@@ -403,6 +475,9 @@ def main():
         check(args.value=="confirmed","CONFIRM_QUOTA_FIRST")
         with lockfile(HOME/"active.lock"):(HOME/"rate-limit.json").unlink(missing_ok=True)
         return {"paused":False}
+    if args.action=="next":
+        check(args.batch and args.receipt,"READ_HANDOFF")
+        with lockfile(HOME/"active.lock"):return records(repo,state,args,cfg)
     smoke=args.action=="smoke"
     if smoke:
         plan={"parallel":2,"tasks":[dict(task="验证隔离工作区初始化与 Git 补丁生成",files=["pirten-smoke-"+uuid.uuid4().hex+".txt"],
@@ -410,12 +485,12 @@ def main():
     else:
         check(args.value,"PLAN_REQUIRED")
         plan=read(Path(args.value))
-    width=validate(plan,cfg["limit"])
+    layout=schedule(plan,cfg["limit"])
     if args.action=="plan":
         clean(repo)
         base=head(repo)
         snapshot(repo,base)
-        return {"mode":cfg["mode"],"base":base,"parallel":width,"count":len(plan["tasks"]),"dispatched":False}
+        return {"mode":cfg["mode"],"base":base,**layout,"count":len(plan["tasks"]),"dispatched":False}
     with lockfile(HOME/"active.lock"):
         parent=None
         if not smoke and (state/"latest.json").exists():

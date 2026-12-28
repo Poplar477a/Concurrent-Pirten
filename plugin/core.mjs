@@ -1,4 +1,4 @@
-import {captureNote,completionOf} from './handoff.mjs'
+import {captureNote,completionOf,eligibleLength} from './handoff.mjs'
 import {fault,redact} from './safety.mjs'
 import {cooldown,hold,removeVerified} from './lifecycle.mjs'
 import {guard,protectedPath,outsideCount} from './guard.mjs'
@@ -331,7 +331,7 @@ export async function work(id,io={}){
           }
           if(plan.scope.native){
             metrics.lengthState=lengthState(metrics)
-            if(metrics.lengthState!=='ready'&&metrics.gitAudit==='verified'&&queue.length>0)pauseBatch(slot,'length_'+metrics.lengthState)
+            if((!eligibleLength(metrics)||metrics.lengthState==='handoff'&&metrics.note?.source!=='worker')&&metrics.gitAudit==='verified'&&queue.length>0)pauseBatch(slot,'length_'+metrics.lengthState)
           }
           if(plan.scope.native&&(!metrics.pirtenModelMatched||!metrics.highEffort)){
             metrics.gitAudit='review'

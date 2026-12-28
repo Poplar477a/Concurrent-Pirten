@@ -692,7 +692,8 @@ async function handle(ctx,dir,file){
    return data
  }
  if(action==='plan'){
-   const preview=preflight(r,args,request,policy().limit,planTasks)
+   const grant=seriesPolicy(request,r)
+   const preview=preflight(r,args,request,policy().limit,planTasks,!!grant&&!grant.group&&!ramp)
    if(preview.mode==='develop'&&!r.test)await checkWriters(dir,r,args.tasks.flatMap(j=>j.files))
    if(ramp)return preview
    if(preview.mode==='develop'&&r.id&&!r.test&&!r.review&&!r.ramp){

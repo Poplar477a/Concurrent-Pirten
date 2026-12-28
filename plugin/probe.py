@@ -39,6 +39,21 @@ def rules_digest(home):
         return digest.hexdigest()
     except (OSError,ValueError,RuntimeError):return None
 
+def apply_budget(row,gov,capture):
+    stage=gov.get('stage')
+    if stage in ('normal','warn','finish','handoff','commit','stop','invalid'):
+        row['governor']=stage
+    for name in ('pendingTools','unmatchedTools'):
+        if type(gov.get(name))==int and gov[name]>=0:row[name]=gov[name]
+    for name in ('earlyWarning','usageHealthy'):
+        if type(gov.get(name))==bool:row[name]=gov[name]
+    if capture:
+        complete=(row.get('governor') and all(type(gov.get(k))==int and gov[k]>=0
+                   for k in ('calls','peak','pendingTools','unmatchedTools'))
+                   and gov['calls']>0 and gov['calls']==row.get('calls')
+                   and gov['peak']>0 and gov['peak']==row.get('peakInput'))
+        row['usageHealthy']=bool(complete and gov.get('usageHealthy') is True)
+
 def main():
     project,branch,key,base,*slots=sys.argv[1:]
     capture=slots[-1:]==['--handoff']
@@ -85,16 +100,8 @@ def main():
             if receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size<1024:
                 try:
                     gov=json.loads(receipt.read_text())
-                    stage=gov.get('stage')
-                    for name in ('pendingTools','unmatchedTools'):
-                        if type(gov.get(name))==int and gov[name]>=0:row[name]=gov[name]
-                    for name in ('earlyWarning','usageHealthy'):
-                        if type(gov.get(name))==bool:row[name]=gov[name]
-                    if capture and (gov.get('calls')!=row.get('calls') or gov.get('peak')!=row.get('peakInput')
-                                    or not row.get('governor') or not row.get('calls')):
-                        row['usageHealthy']=False
+                    apply_budget(row,gov,capture)
                     row['checkpointSaved']=(err.parent/'budget.checkpoint').is_file()
-                    if stage in ('normal','warn','finish','handoff','commit','stop','invalid'):row['governor']=stage
                 except (OSError,ValueError,AttributeError): pass
             for stamp in ("start","end"):
                 marker=err.parent/("exec."+stamp)

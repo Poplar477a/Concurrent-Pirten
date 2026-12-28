@@ -3,6 +3,15 @@ from pathlib import Path
 from budget import Meter,allowed,phase,run,hooks
 
 class Budget(unittest.TestCase):
+    def test_probe_receipt(self):
+        from probe import apply_budget
+        valid=dict(stage='handoff',calls=68,peak=11111,usageHealthy=True,pendingTools=0,unmatchedTools=0)
+        for delta in ({},{'stage':'wrong'},{'calls':67},{'peak':10},{'pendingTools':None},{'usageHealthy':False}):
+            row=dict(calls=68,peakInput=11111)
+            apply_budget(row,{**valid,**delta},True)
+            self.assertEqual(row['usageHealthy'],not delta)
+            if not delta:self.assertEqual(row['governor'],'handoff')
+
     def test_thresholds(self):
         for n,p,label,previous in [(52,140000,'warn','normal'),(60,160000,'finish','warn'),
                 (68,180000,'handoff','finish'),(75,210000,'commit','handoff'),(86,225000,'stop','commit')]:

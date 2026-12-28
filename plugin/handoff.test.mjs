@@ -54,6 +54,10 @@ test('no assignment, automated checkpoint, legacy or invalid text can certify de
  const m=job(dir,1,done+'\ndev@example.com\nC:\\private\\test')
  assert.doesNotMatch(m.note.body,/example|private/)
  assert.equal(m.completion.state,'pending')
+ const view=handoffPage([{...m,pendingTools:0,unmatchedTools:1,governor:'invalid'}]).handoffs[0]
+ assert.equal(view.evidence.unmatchedTools,1)
+ assert.equal(view.evidence.budget,'invalid')
+ assert.equal(view.receipt,m.note.receipt)
 })
 test('ready may require continuation and a handoff can be complete only after DSH reads both',t=>{
  const dir=dirOf(t),jobs=[job(dir,1,more),job(dir,2,done,'handoff')]

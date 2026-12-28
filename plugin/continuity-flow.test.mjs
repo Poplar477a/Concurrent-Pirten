@@ -262,5 +262,19 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const resumed=await repeated('develop',b,{...another,fromPlan:true})
  assert.equal(resumed.jobs,1,JSON.stringify(resumed.error))
  }
+ const series=sessionFor('dependencies')
+ const writers=[item(90),{...item(91),files:item(90).files},item(92)]
+ const planned=await series('plan',{tasks:writers})
+ assert.deepEqual(planned.progress?.currentItems,[1,3],JSON.stringify(planned.error))
+ assert.equal((await series('develop',{tasks:writers},{fromPlan:true})).jobs,2)
+ const batch=started.at(-1)
+ accepted.add(batch)
+ assert.equal((await series('status')).progress.action,'nextBatch')
+ const childStep=await series('develop',{nextBatch:true})
+ assert.equal(childStep.jobs,1,JSON.stringify(childStep.error))
+ assert.equal(plans.get(started.at(-1)).head,merged(batch).head)
+ accepted.add(started.at(-1))
+ assert.equal((await series('status')).progress.action,'done')
+
 
 })

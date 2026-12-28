@@ -156,6 +156,61 @@ class Test(unittest.TestCase):
             self.assertEqual((cp['slot'],cp['changed'],cp['patch']),(i,t['files'],t['patch']))
         self.assertEqual(self.call('handoff')['handoffs'],[t['files'][0] for t in tasks])
         self.assertFalse(p.git(self.repo,'status','--porcelain'))
+    def staged(self):
+        self.plan["tasks"][1]["files"]=["validation.py"]
+        self.result["budget"].update(stage="handoff",calls=68)
+        self.result["calls"]=68
+        self.assertEqual(len(self.dispatch()),1)
+        preview=self.call("plan",str(self.repo.parent/"plan.json"))
+        self.assertEqual(preview["waves"],[[1],[2]])
+        info=self.call("handoff")
+        self.assertEqual(info["remaining"],1)
+        self.assertEqual(info["dependencies"],[dict(item=2,after=[1])])
+        self.call("--receipt",info["receipt"],"apply")
+        return ["--batch",info["batch"],"--receipt",info["receipt"],"next"]
+    def test_waves(self):
+        args=self.staged()
+        with self.assertRaisesRegex(ValueError,"DIRTY_REPO"):self.call(*args)
+        self.commit()
+        with self.assertRaisesRegex(ValueError,"READ_HANDOFF"):self.call(*args[:3],"wrong","next")
+        f=self.repo/"validation.py"
+        committed=f.read_bytes()
+        f.write_bytes(committed.replace(b"b",b"c"))
+        diff=p.git(self.repo,"diff","--binary")
+        f.write_bytes(committed)
+        p.git(self.repo,"update-index","--refresh")
+        self.result["patch"]=base64.b64encode(diff).decode()
+        report=self.call(*args)
+        self.assertTrue(report["pendingReview"])
+        self.assertEqual(report["remaining"],0)
+        self.assertEqual(report["base"],p.head(self.repo))
+        self.assertEqual(report["parent"]["batch"],args[1])
+        self.assertEqual(report["tasks"][0]["task"],self.plan["tasks"][1]["task"])
+        with self.assertRaisesRegex(ValueError,"NO_PENDING_QUEUE"):self.call(*args)
+        self.assertEqual(self.worker.call_count,2)
+    def test_queue_tamper(self):
+        args=self.staged()
+        self.commit()
+        next(p.HOME.glob("*/run-*/remaining.json")).write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError,"PLAN_CHANGED"):self.call(*args)
+        self.assertEqual(self.worker.call_count,1)
+    def test_changed_commit(self):
+        args=self.staged()
+        (self.repo/"validation.py").write_bytes(b"other\n")
+        p.git(self.repo,"add",".")
+        self.commit()
+        with self.assertRaisesRegex(ValueError,"BASE_CHANGED"):self.call(*args)
+        self.assertEqual(self.worker.call_count,1)
+    def test_32_conflicts(self):
+        tasks=[dict(task="implement part "+str(i),files=["shared.py" if i<3 else f"{i}.py"],
+                    acceptance="run tests on all parts") for i in range(32)]
+        layout=p.schedule(dict(tasks=tasks),32)
+        self.assertEqual(layout["waves"],[[1,*range(4,33)],[2],[3]])
+        self.assertEqual(layout["parallel"],30)
+        for files in [["shared.py/path"],["SHARED.py"],["shared.py","shared.py"]]:
+            with self.assertRaisesRegex(ValueError,"FILE_OVERLAP"):
+                p.schedule(dict(tasks=[tasks[0],dict(tasks[1],files=files)]),32)
+        with self.assertRaisesRegex(ValueError,"TASK_DUPLICATE"):p.schedule(dict(tasks=[tasks[0]]*2),32)
     def test_no_fallback(self):
         self.call('init','docker')
         p.doctor.side_effect=ValueError('IMAGE_CHANGED')
