@@ -15,7 +15,7 @@
             config:
               required: false
           - id: scoped-pirten-tools
-            name: dsh-pirten-workspaces-v2614
+            name: dsh-pirten-workspaces-v2615
             config:
               scoped: true
           - id: agent-instructions

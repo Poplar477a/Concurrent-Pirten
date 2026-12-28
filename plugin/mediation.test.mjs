@@ -17,10 +17,10 @@ test('normal work splits within explicit limits and does not grant implementatio
  assert.throws(()=>authorize('develop',review,1,r,2))
  assert.throws(()=>authorize('review',review+'只用一个代理',1,r,2))
  assert.throws(()=>authorize('review',review+'，不派发',1,r,2))
- assert.throws(()=>authorize('develop','请实现功能',1,r,5))
+ authorize('develop','请实现功能',1,r,12)
  assert.equal(capacity('并行开到16个，最多２路'),2)
  for(const input of ['只做分工预检','只给方案','只要计划','别启动代理','dry run'])assert.throws(()=>authorize('review',review+input,1,r,2))
- assert.equal(capacity('确认',true),1)
+ assert.equal(capacity('确认',true),32)
 })
 test('independent review reports and preview without dispatch',()=>{
  const tasks=reviews(session,review,topics)
@@ -124,4 +124,17 @@ test('explicit work with a concurrency budget remains authorized in the same rev
  authorize('develop',job+'并发数量32继续原任务，'+job+'并发数量32',5,r,32)
  assert.throws(()=>authorize('develop',job+'并发数量32继续原任务，'+job+'并发数量2',5,r,32))
  assert.throws(()=>authorize('develop','并发数量32',5,r,32))
+})
+
+import {dispatchWidth} from './mediation.mjs'
+test('DSH chooses the pool independently of the number of queued jobs',()=>{
+ for(const n of [1,3,5,6,7,11,19,32])assert.equal(dispatchWidth(n,32,32),n)
+ assert.equal(dispatchWidth(13,20,8),8)
+ assert.equal(dispatchWidth(12,5,32),5)
+ assert.equal(dispatchWidth(undefined,9,32),9)
+ for(const n of [0,1.5,33,'4',null])assert.throws(()=>dispatchWidth(n,10,32),{code:'INVALID_PARALLEL'})
+ assert.equal(capacity('继续推进重写项目'),32)
+ assert.equal(capacity('开发，并发不超过3'),3)
+ assert.equal(capacity('串行开发'),1)
+ assert.equal(capacity('不要并发'),1)
 })

@@ -32,7 +32,7 @@ test('technical branch wording passes without masking an unsafe second clause',(
 })
 test('normal development, limits, single attempts and cancellation are distinct',()=>{
  assert.deepEqual(policy,{width:4,total:32,batches:32})
- assert.equal(seriesPolicy('分批完成32个任务',{}).width,4)
+ assert.equal(seriesPolicy('分批完成32个任务',{}).width,32)
  assert.equal(seriesPolicy('分批完成32个任务，每批8项',{}).width,8)
  assert.equal(seriesPolicy('分批完成32个任务，16并发',{}).width,16)
  assert.deepEqual(seriesPolicy('请分批完成三十二项开发，每批最多四个任务',{}),policy)
@@ -117,7 +117,7 @@ test('time reminders do not erase a valid preview, real messages invalidate it',
 import {groupIntent,groupLayout,capacity} from './mediation.mjs'
 import {authorize} from './coordinator.mjs'
 test('group count multiplies width exactly once, preserving lower ceilings',()=>{
- for(const msg of ['我期望的是一次性以4个一组并发8组','每组4个，同时启动8组','8组并发，每组4项','一次性以四个一组并发八组','4个任务一组，并发8组','准许修改，继续推进重写项目']){
+ for(const msg of ['我期望的是一次性以4个一组并发8组','每组4个，同时启动8组','8组并发，每组4项','一次性以四个一组并发八组','4个任务一组，并发8组']){
    assert.equal(capacity(msg),32,msg)
    const spec=groupIntent(msg)
    assert.equal(spec.size,4)
@@ -130,7 +130,7 @@ test('group count multiplies width exactly once, preserving lower ceilings',()=>
  for(const msg of ['只预检开发任务，4个一组并发8组','开发任务4个一组并发8组的进度怎么样','我期望的是一次性以4个一组并发8组'])
    assert.throws(()=>authorize('develop',msg,1,{},32))
 })
-test('grouped single submission never silently starts one group or exceeds account cap',()=>{
+test('explicit groups support fewer independent tasks and respect account cap',()=>{
  const request='准许修改，继续推进重写项目，一次性以4个一组并发8组'
  authorize('develop',request,1,{},32)
  const options={policy:seriesPolicy(request,{}),ctx:{request,args:{}}}
@@ -141,7 +141,7 @@ test('grouped single submission never silently starts one group or exceeds accou
  assert.equal(step.sequence.remaining.length,0)
  assert.equal(step.sequence.fixed,true)
  assert.equal(groupLayout(request,20,32).groups,5)
- assert.throws(()=>plan(jobs.slice(0,4),options),{code:'GROUP_INCOMPLETE'})
+ assert.equal(plan(jobs.slice(0,4),options).current.length,4)
  assert.throws(()=>plan(jobs,{...options,active:{...active,limit:2}}),{code:'GROUP_CAPACITY'})
  assert.throws(()=>plan([...jobs.slice(0,31),job(1)],options))
 })

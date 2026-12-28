@@ -64,11 +64,6 @@ export function groupIntent(request){
      fail('GROUP_CONFLICT','分组数量或启动方式冲突，未派发','核对本轮用户给出的组数、每组人数与并发限制')
    return {size,groups,target:size*groups,rest:rest.replace(count,'')}
  }
- // For the ongoing rewrite the preferred layout is 8 groups of 4. A
- // narrower instruction or explicit serial phasing always takes precedence.
- if((/(?:开始|继续|直接|执行|推进|开发|重写)/.test(s)&&/(?:32个?并[行发]|并[行发](?:数量|数|度)?(?:为|开到)?32)/.test(s)||/(?:继续|持续|自主)推进(?:原|当前|已有|本次)?(?:[a-zA-Z]+)?重写(?:项目|任务|工作)/.test(s))&&
-    !/分批|每批|逐批|串行|试跑|先做|只做|仅做|先跑|先改|依次|不并行|逐组|一组|每组|\d+组/.test(s))
-   return {size:4,groups:8,target:32,rest:s,preferred:true}
  return null
 }
 export function groupLayout(request,n,limit){
@@ -79,11 +74,17 @@ export function groupLayout(request,n,limit){
    target:Math.min(g.target,slots),preferred:!!g.preferred}
 }
 export function capacity(request,blank=false){
- const group=blank?null:groupIntent(request)
+ const group=groupIntent(request)
  const s=group?group.rest:dispatchNumbers(request)
- const counts=[...s.matchAll(/每批(?:最多|不超过)?(\d+)/g),...s.matchAll(/(\d+)(?:路|个?并发|个?并行|个?代理|个?任务|个?智能体)/g),...s.matchAll(new RegExp(capacityClause.source,'g'))]
- if(/单路|单个任务|一个(?:任务|代理|智能体)|串行|单线程|单并发|不(?:要)?并行/.test(s))return 1
- return counts.length||group?Math.min(group?.target??32,...counts.map(m=>Number(m[1]??m[2]))):blank?1:4
+ const counts=[...s.matchAll(/(?:并发|并行)(?:数|度)?(?:不超过|最多|至多|限制在|控制在|上限为?)(\d+)/g),...s.matchAll(/(?:最多|至多|不超过|仅限|只用|限制在|上限为?)(\d+)(?:个|项|路|并发|并行|$)/g),...s.matchAll(/每批(?:最多|不超过)?(\d+)/g),...s.matchAll(/(\d+)(?:路|个?并发|个?并行|个?代理|个?任务|个?智能体)/g),...s.matchAll(new RegExp(capacityClause.source,'g'))]
+ if(/单路|单个任务|一个(?:任务|代理|智能体)|串行|单线程|单并发|一条一条|一次一个|逐个执行|不(?:要)?并[行发]|禁止并[行发]/.test(s))return 1
+ return counts.length||group?Math.min(group?.target??32,...counts.map(m=>Number(m[1]??m[2]))):32
+}
+export function dispatchWidth(selected,count,limit,layout){
+ if(selected!==undefined&&(!Number.isSafeInteger(selected)||selected<1||selected>32))
+   fail('INVALID_PARALLEL','并发数必须是 1 到 32 的整数')
+ // Explicit group requests start together. Otherwise DSH controls the worker pool.
+ return Math.min(count,limit,layout?count:(selected??count))
 }
 export function reviews(session,request,topics){
  const list=topics??['检查相关实现、变更路径与验证方法']
@@ -120,9 +121,9 @@ export function preflight(r,args,request,limit,plan){
  }
  const w=plan(r.project,jobs)
  validateExpansion([],w.tasks,32)
- const max=Math.min(limit,capacity(request,!!r.blank))
+ const max=Math.min(limit,capacity(request,!!r.blank),r.blank?r.proposal?.ceiling??32:32)
  const layout=r.blank?undefined:groupLayout(request,jobs.length,limit)
- return {status:'preview',dispatched:false,channel:'pirten',minimumCalls:18,mode:review?'review':'develop',count:jobs.length,limit,
+ return {status:'preview',dispatched:false,channel:'pirten',minimumCalls:18,parallelCeiling:max,mode:review?'review':'develop',count:jobs.length,limit,
     suggestedParallel:Math.min(max,jobs.length),withinBudget:jobs.length<=max,...(layout?{layout}:{}),
     scopes:jobs.map((j,i)=>({item:i+1,goal:redact(review?args.topics[i]:j.task),files:review?['独立报告']:j.files.map(cleanPath),acceptance:redact(j.acceptance)})),
     next:'报告用仓库相对路径和行号，不生成宿主机路径或链接。预检不代表授权。按本轮真实意图决定是否派发，超出容量先合并或分阶段。'}

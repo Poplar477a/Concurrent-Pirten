@@ -167,7 +167,19 @@ test('coordinator routes immutable successors, survives a cap change and does no
  assert.equal((await run('plan',{tasks:[item(37)]},nextTurn)).error.code,'TASK_DUPLICATE')
  // One preflight and one submission start eight independent groups.
  const full=sessionFor('grouped')
- const user={request:'准许修改，继续推进重写项目'}
+ const user={request:'准许修改，继续推进重写项目，每组4项同时启动8组'}
+ const autonomous=sessionFor('autonomous')
+ const auto={request:'准许修改，继续推进重写项目'}
+ const twelve={tasks:jobs.slice(0,12)}
+ const pre=await autonomous('plan',twelve,auto)
+ assert.equal(pre.parallelCeiling,32)
+ assert.equal(pre.layout,undefined)
+ const chosen=await autonomous('develop',{...twelve,parallel:6},{...auto,fromPlan:true})
+ assert.equal(chosen.jobs,12,JSON.stringify(chosen.error))
+ assert.equal(chosen.parallel,6)
+ assert.equal(plans.get(started.at(-1)).w.parallel,6)
+ accepted.add(started.at(-1))
+ await autonomous('status',{},auto)
  const grouped=await full('plan',{tasks:jobs},user)
  assert.equal(grouped.layout.groups,8,JSON.stringify(grouped.error))
  const beforeGroups=started.length
@@ -194,7 +206,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const repair=sessionFor('interrupted')
  const repairRequest={turn:11,request:'继续推进项目'}
  const recover=(mode,extra={})=>repair('recover',{mode},{...repairRequest,...extra})
- const first=await repair('develop',{tasks:rust},user)
+ const first=await repair('develop',{tasks:rust},auto)
  assert.equal(first.jobs,20,JSON.stringify(first.error))
  interrupted=started.at(-1)
  const oldHead=read(base).head,priorCount=started.length

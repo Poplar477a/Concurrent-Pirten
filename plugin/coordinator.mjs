@@ -6,7 +6,7 @@ import {publicationChain,compareChain,touches,stale,replan} from './baseline.mjs
 import {seriesPolicy,requireSettled,continuedRequest,makeBatch,progressView} from './continuity.mjs'
 import {offlineEvidence} from './verification.mjs'
 import {assessmentPlan,needsAssessment,completionCounts,reviewRows,handoffPage} from './handoff.mjs'
-import {capacity,groupLayout,reviews,preflight,evidence,diagnosis,planNext,overview,snapshotView} from './mediation.mjs'
+import {dispatchWidth,capacity,groupLayout,reviews,preflight,evidence,diagnosis,planNext,overview,snapshotView} from './mediation.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
@@ -68,7 +68,7 @@ export function authorize(action,request,turn,r,n){
     if(!r.proposal||turn!==r.proposal.turn+1||/(但|修改|改为|改成|不过|等一下|先等等|不做|只做)/.test(request)||!/^\s*(?:确认|同意|批准|可以|按方案|开始|执行|好的?|yes|approved)/i.test(request))fail('CONFIRM_REQUIRED','先分析新项目需求，下一轮由用户主动确认方案')
    }else if(!/(修改|开发|重写|修复|实现|添加|加入|补充|编写|推进|执行|继续|落地|完成|implement|fix|build)/i.test(request)||/(研究|方案|评估|如何|怎么|只读|仅检查|仅分析|只检查|只分析)/.test(request)||/(检查|分析|排查)/.test(request)&&!/(?:并|然后|同时|直接|再|顺手|顺便|以及|并且)(?:进行)?(?:修复|修改|实施|实现|解决|开发|添加|加入)|(?:修复|修改|实现).{0,20}并(?:检查|分析|排查)/.test(request))fail('REVIEW_ONLY','需求仅支持复核或需要确认修改意图')
  }
- if(['develop','review'].includes(action)&&n>capacity(request,r.blank)){
+ if(['develop','review'].includes(action)&&n>Math.min(capacity(request,r.blank),r.blank?r.proposal?.ceiling??32:32)){
    fail('FANOUT','超过本轮任务预算','合并重复范围并按自然边界减少任务数')
  }
 }
@@ -713,7 +713,7 @@ async function handle(ctx,dir,file){
  }
  if(action==='propose'){
    if(!r.blank||r.id||!args.summary?.trim())fail('INVALID_PROPOSAL','仅空白项目可登记需求摘要')
-   r.proposal={turn,summary:redact(args.summary)}
+   r.proposal={turn,summary:redact(args.summary),ceiling:capacity(request,true)}
    save(file,r);return {status:'await_user',summary:r.proposal.summary}
  }
  if(action==='recycle'){
@@ -750,7 +750,7 @@ async function handle(ctx,dir,file){
    ctx={...ctx,[verifiedBase]:base}
    const step=await developmentStep(ctx,r,dir)
    if(step){
-     args={tasks:step.current}
+     args={tasks:step.current,parallel:args.parallel}
      ctx={...ctx,args,[batchStep]:step}
    }
  }
@@ -777,6 +777,7 @@ async function handle(ctx,dir,file){
  }
  const layout=step?.layout??(review?groupLayout(request,jobs.length,policy().limit):undefined)
  if(layout&&jobs.length>layout.target)fail('GROUP_CAPACITY','当前上限不足以同时启动各组，请先核对上限')
+ if(!r.test)w.parallel=dispatchWidth(args.parallel,jobs.length,policy().limit,layout)
  const scope=bindAccount({native:true,...(step?.repairOf?{repairOf:step.repairOf,repairedItems:step.repairedItems,drafts:step.drafts}:{}),...(layout?{layout}:{}),...(step?{sequence:step.sequence}:{}),...(r.kit?{kit:r.kit}:{}),...(parents?{parents,previous:r.id}:{}),test:!!r.test,mode:review?'review':'implement',maxTasks:jobs.length,fingerprint:hash(JSON.stringify([workspace,session,turn,request,r.head]))})
  if(step&&(scope.account!==step.account||scope.provider!==step.provider||policy().limit<jobs.length))
     fail('POLICY_CHANGED','派发策略已变更，未启动新任务','重新核对当前账号和上限')
@@ -795,7 +796,7 @@ async function handle(ctx,dir,file){
  if(step)r.progress=step.progress
  if(layout)r.layout=layout
  r.id=id;r.dispatchedTurn=turn;r.requestHash=hash(request.trim());save(file,r)
- return {status:'queued',dispatched:true,layout,revision:r.head.slice(0,12),baselineAdvanced:!!ctx[verifiedBase]?.advanced,progress:r.progress,jobs:jobs.length,...(parents?{inherited:32,recovered:Object.values(parents).filter(t=>t.kind==='draft').length}:{}),channel:'pirten',model:'gpt-6.3-astra',effort:'high'}
+ return {status:'queued',dispatched:true,parallel:w.parallel,layout,revision:r.head.slice(0,12),baselineAdvanced:!!ctx[verifiedBase]?.advanced,progress:r.progress,jobs:jobs.length,...(parents?{inherited:32,recovered:Object.values(parents).filter(t=>t.kind==='draft').length}:{}),channel:'pirten',model:'gpt-6.3-astra',effort:'high'}
 }
 export async function dispatch(ctx){
  try{

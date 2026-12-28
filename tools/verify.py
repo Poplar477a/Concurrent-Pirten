@@ -48,7 +48,8 @@ def verify_local():
                 b = z.read(part)
                 extracted[part] = b
             else:
-                b = safe(ROOT,name).read_bytes()
+                # The main branch evolves. Check current content via main.tsv.
+                continue
             require(digest(b) == r['sha256'], name)
         require(len(z.namelist()) == len(extracted) == 596 and set(z.namelist()) == set(extracted), 'zod')
     for row in rows('main.tsv'):
@@ -80,10 +81,13 @@ def verify_branches(items):
         items.append(r)
     requested = {}
     for r in items:
-        if r['branch'] != 'main':
+        if r['branch'] == 'main' and '!' not in r['path']:
+            requested['baseline',r['path']] = r
+        elif r['branch'] != 'main':
             requested[r['branch'],r['path']] = r
-    refs = {branch:resolve_ref(branch) for branch,_ in requested}
+    refs = {branch:resolve_ref(branch) for branch in {b for b,_ in requested} if branch!='baseline'}
     require(set(refs) == {'archive/legacy','reference/platform','fixtures/telemetry'}, 'branch list')
+    refs['baseline'] = '1cbb69341d7836e305a785070c83f54c41ee3c37'
     specs = [refs[branch]+':'+path for branch,path in requested]
     raw = git('cat-file','--batch',data=('\n'.join(specs)+'\n').encode())
     pos = 0

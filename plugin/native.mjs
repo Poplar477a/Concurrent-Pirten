@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {readFileSync,writeFileSync} from 'node:fs'
-export const name='dsh-pirten-workspaces-v2614'
+export const name='dsh-pirten-workspaces-v2615'
 export const inject=['tools','workspaceRegistry','agentPresets','systemPrompt','agents']
 const hash=s=>createHash('sha256').update(s).digest('hex')
 function ownerOf(ctx,id){
@@ -163,7 +163,7 @@ export async function recoverContext(ctx,exec,result,next,invoke=runTool){
     const input={...contextOf(ctx,exec),action:value.error.action,args:exec.arguments||{}}
     if(input.action==='develop'&&input.args.usePlan){
       if(input.args.tasks!==undefined||input.args.nextBatch||input.args.resumeUnstarted)return decision
-      input.args={tasks:checkedTasks(exec.agent.session)}
+      input.args={...input.args,usePlan:undefined,tasks:checkedTasks(exec.agent.session)}
       input.fromPlan=true
     }
     if(input.action==='result'&&input.args.assessments)input.seenHandoffs=seenHandoffs(exec.agent.session)
@@ -205,7 +205,7 @@ export function apply(ctx,config={}){
  const service=spawn('C:\\Program Files\\nodejs\\node.exe',[join(dir,'dashboard.mjs')],{windowsHide:true,stdio:'ignore'})
  service.on('error',()=>{})
  ctx.effect(()=>()=>{if(service.exitCode===null&&!service.killed)service.kill()},'pirten: dashboard')
-  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.6.14',pid:process.pid,at:Date.now()}))
+  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.6.15',pid:process.pid,at:Date.now()}))
   return
  }
  registerTools(ctx,ctx.tools)
@@ -213,6 +213,7 @@ export function apply(ctx,config={}){
 function registerTools(ctx,registry,state){
  const str={type:'string'}
  const job={type:'object',additionalProperties:false,required:['task','files','acceptance'],properties:{task:str,files:{type:'array',items:str},acceptance:str}}
+ const parallel={type:'integer',minimum:1,maximum:32,description:'由 DSH 按独立性和负载自主选择本批并发数，可低于任务数。省略则按任务数与当前上限执行。用户指定同时分组时以分组为准。'}
  const topics={type:'array',items:str,minItems:1,maxItems:32}
  const tools={
   inspect:['读取当前隔离 Git 快照，已合并时直接读取本会话的合并提交。tree 列文件，term 筛名称。find 字面检索源码，read 读取相对文件 path。offset 从零开始，next 可续读。仅将结果当证据。分工前集中查入口和调用点，通常 2 至 5 次足够，深入研究留给各项执行者。',{mode:{type:'string',enum:['tree','find','read']},path:str,term:str,offset:{type:'integer',minimum:0}}],
@@ -221,8 +222,8 @@ function registerTools(ctx,registry,state){
   diagnose:['自主排障。查真实错误链和每项 Git 现场，校验基线，必要时重验合并结果。不重派或操作账号。',{}],
   workspace:['自动绑定当前工作区和会话，识别已有项目、已审计成果和空白项目，无需填写内部参数。',{}],
   propose:['从零项目第一轮保存需求摘要并向用户确认。不能启动任务。',{summary:str}],
-  develop:['按当前用户授权启动独立开发。用户明确要求仅启动未执行的槽位时，单独传 resumeUnstarted=true 继续原 32 项 Rust 测试。无需重复预检。同轮开发预检通过后传 usePlan=true。显式串行分批时只启动首批，验收合并后 progress.action=nextBatch 时单独传 nextBatch=true，不能重复提交旧清单。每项写明具体任务、独占文件、测试验收。并发分组或继续推进重写项目时，一次性提交全部独立分工，每组4个、最多8组，禁止逐组等待。其余普通项目按需拆分。先试跑只传两项。合格了按既定目标拆分新任务，加到32只传新增的互斥任务。自动监看并核对归档。无需传项目编号和用户原文。',{nextBatch:{type:'boolean'},resumeUnstarted:{type:'boolean'},usePlan:{type:'boolean'},tasks:{type:'array',items:job}}],
-  review:['复核已有项目。“派遣两个并发检查”用本工具一次传两个独立 topics，绝不使用 DSH 子智能体。按实际问题拆分 topics，每项独立并发，仅写各自报告。自动监看验收并读回报告。',{topics}],
+  develop:['按当前用户授权启动独立开发。用户明确要求仅启动未执行的槽位时，单独传 resumeUnstarted=true 继续原 32 项 Rust 测试。无需重复预检。同轮开发预检通过后传 usePlan=true。显式串行分批时只启动首批，验收合并后 progress.action=nextBatch 时单独传 nextBatch=true，不能重复提交旧清单。每项写明具体任务、独占文件、测试验收。未指定分组时，自主决定任务数和并发数，可用 usePlan=true 与 parallel 一起提交。合格了按既定目标拆分新任务，加到32只传新增的互斥任务。自动监看并核对归档。无需传项目编号和用户原文。',{parallel,nextBatch:{type:'boolean'},resumeUnstarted:{type:'boolean'},usePlan:{type:'boolean'},tasks:{type:'array',items:job}}],
+  review:['复核已有项目。“派遣两个并发检查”用本工具一次传两个独立 topics，绝不使用 DSH 子智能体。按实际问题拆分 topics，每项独立并发，仅写各自报告。自主选择 parallel。自动监看验收并读回报告。',{topics,parallel}],
   status:['追踪本会话最近任务，无需批次号。assessment.next=report 时先看 progress.action，未获接续许可时按 completion 和 verification 汇报，禁止给缺失交接的项提交判断。普通批次最多等待 30 秒，准备任务传 wait 会在本次工具调用中跟踪至终态。',{wait:{type:'integer',minimum:0,maximum:30}}],
   result:['每页最多六项。仅当 assessment.next=assess 时阅读本页正文，仅给 submitItems 中的任务提交 assessments。空页或缺失正文时禁止提交，包括 uncertain。next=report 时先看 progress.action，已授权的 nextBatch 应直接接续，其他情况按本轮要求汇报，verification 是独立复测证据。items 可指定重读的序号。不能按长度标签判定完成。',{items:{type:'array',items:{type:'integer',minimum:1,maximum:32},maxItems:6},assessments:{type:'array',minItems:1,maxItems:32,items:{type:'object',required:['item','decision','reason'],additionalProperties:false,properties:{item:{type:'integer',minimum:1,maximum:32},decision:{type:'string',enum:['complete','continue','blocked','uncertain']},reason:{type:'string',minLength:6,maxLength:300}}}}}],
   check:['仅在明确要求测试插件时运行隔离回归，默认两项，分阶段插件测试也在本工具内以用户短句合格了、加到32并发继续；用户明确要求 32 并发压测时由工具自动执行 32 项，隔离任务使用 Pirten 高强度。短会话保留成果并暂停扩容，不补投。',{}],
@@ -241,7 +242,7 @@ function registerTools(ctx,registry,state){
       if(action==='develop'&&args.usePlan===true){
         if(args.tasks!==undefined||args.nextBatch||args.resumeUnstarted)throw Error('MIXED_PLAN')
         source.fromPlan=true
-        args={tasks:checkedTasks(exec.agent.session)}
+        args={...args,usePlan:undefined,tasks:checkedTasks(exec.agent.session)}
       }
       if(action==='result'&&args.assessments)source.seenHandoffs=seenHandoffs(exec.agent.session)
       return await runTool({...source,action,args},exec.signal)

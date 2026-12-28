@@ -94,9 +94,6 @@ export function makeBatch({ctx,r,active,previous,policy,jobs,compilePlan,changes
  }
  const layout=policy.group?groupLayout(ctx.request,jobs.length,active.limit):undefined
  if(layout&&jobs.length>limit)fail('GROUP_CAPACITY','一次派发的任务超过当前并发上限','保留原分组，按实际可用额度核对并发，不自动改为串行或切换账号')
- if(layout&&!layout.preferred&&jobs.length<Math.min(limit,policy.total-prior.length)&&
-    !/剩余|余下|不足|按实际|最多|至多|仅有|只有/.test(ctx.request))
-    fail('GROUP_INCOMPLETE','收到 '+jobs.length+' 项，本轮需要一次提交 '+Math.min(limit,policy.total-prior.length)+' 项','一次预检所有真实互斥分工，不要只提交第一组。工作不足时说明实际数量，禁止凑数')
  if(!Number.isInteger(limit)||limit<1||prior.length+jobs.length>policy.total||batch>policy.batches)
     fail('FANOUT','超出本轮任务总数或批次数限制','保持原范围并汇报已完成工作')
  const proposed=compilePlan(r.project,jobs).tasks

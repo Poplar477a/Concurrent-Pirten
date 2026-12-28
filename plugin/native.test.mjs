@@ -39,7 +39,8 @@ test('greenfield requires a subsequent unambiguous human turn',()=>{
  const r={blank:true,proposal:{turn:1}}
  for(const [turn,text] of [[1,'确认'],[2,'确认但改为别的'],[2,'不确认'],[3,'确认'],[2,'']])assert.throws(()=>authorize('develop',text,turn,r,1))
  authorize('develop','确认',2,r,1)
- assert.throws(()=>authorize('develop','确认',2,r,2))
+ authorize('develop','确认',2,r,8)
+ assert.throws(()=>authorize('develop','确认',2,{blank:true,proposal:{turn:1,ceiling:1}},2),{code:'FANOUT'})
 })
 test('review requests cannot silently become writes or examples',()=>{
  const text='我希望检查一下 MAA 当前如何最小方式实现 NPU 支持'
