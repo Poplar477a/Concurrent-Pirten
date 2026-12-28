@@ -6,6 +6,56 @@ def git(root,*args):
     return subprocess.check_output(["git","--no-optional-locks","-C",str(root),*args],
                                    stderr=subprocess.DEVNULL).decode().rstrip('\n')
 
+def git_raw(root,*args):
+    p=subprocess.run(["git","--no-optional-locks","-C",str(root),*args],
+                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    return p.stdout if p.returncode==0 else b''
+
+# High-confidence secret patterns for changed lines. Only rule names leave the
+# container; matched material is never returned in metrics or logs.
+SECRET_RULES=[
+    ("private_key",re.compile(rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")),
+    ("provider_token",re.compile(rb"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,})")),
+    ("jwt",re.compile(rb"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    ("credential_assignment",re.compile(rb"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd)\b\s*[:=]\s*['\"]?[A-Za-z0-9_./+=-]{12,}['\"]?")),
+    ("authorization_literal",re.compile(rb"(?i)\bauthorization\b\s*[:=]\s*['\"]?(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")),
+    ("signed_url",re.compile(rb"(?i)[?&](?:sig|signature|token|access_token|api_key)=[A-Za-z0-9%._-]{16,}")),
+]
+
+def scan_patch(diff_parts, extra_lines=()):
+    rules=set(); digest=hashlib.sha256()
+    for part in diff_parts:
+        digest.update(part); digest.update(b'\0')
+        for raw in part.splitlines():
+            if raw.startswith((b'+++ ',b'--- ',b'@@',b'diff --git ',b'index ')):continue
+            if not raw.startswith(b'+'):continue
+            line=raw[1:]
+            for name,pattern in SECRET_RULES:
+                if pattern.search(line):rules.add(name)
+    for line in extra_lines:
+        digest.update(line); digest.update(b'\n')
+        for name,pattern in SECRET_RULES:
+            if pattern.search(line):rules.add(name)
+    return dict(sha256=digest.hexdigest(),findings=sorted(rules))
+
+def secret_scan(wt,base,row):
+    parts=[git_raw(wt,"diff","--no-ext-diff","--no-color","--unified=0",base+"..HEAD","--"),
+           git_raw(wt,"diff","--no-ext-diff","--no-color","--unified=0","HEAD","--")]
+    extra=[]; budget=512*1024
+    for raw in git_raw(wt,"ls-files","--others","--exclude-standard","-z").split(b"\0"):
+        if not raw:continue
+        try:
+            path=wt/raw.decode("utf-8","strict")
+            if path.is_symlink() or not path.is_file() or path.stat().st_size>262144:continue
+            data=path.read_bytes()
+            if b"\0" in data or len(data)>budget:continue
+            budget-=len(data)
+            extra.extend(data.splitlines())
+        except (OSError,UnicodeError):continue
+    scanned=scan_patch(parts,extra)
+    row["patchSha256"]=scanned["sha256"]
+    row["secretFindings"]=scanned["findings"]
+
 def handoff_text(wt,slot):
     import os,stat
     if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',slot) or wt.resolve()!=wt:
@@ -148,7 +198,9 @@ def main():
                 unsaved.update(ignored)
                 row["dirtyCount"]=len(unsaved)
                 row["handoffExists"]=(wt/("HANDOFF-"+slot+".md")).is_file()
-                if capture and row["gitVerified"]:row.update(handoff_text(wt,slot))
+                if capture and row["gitVerified"]:
+                    row.update(handoff_text(wt,slot))
+                    secret_scan(wt,base,row)
                 row["uncommitted"]=bool(unsaved)
                 row["commit"]=git(wt,"rev-parse","HEAD")
                 paths=git(wt,"diff","--no-renames","--name-only","-z",base+"..HEAD")

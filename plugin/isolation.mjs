@@ -10,6 +10,7 @@ const exec=promisify(execFile)
 const image='sha256:c661e45652267576b373c3af91daa5a28dfec5fd7c9d3b503e50c42383b15717'
 // Locally prepared, verified compiler layer. Never resolve a tag or a caller-supplied image.
 const rustImage='sha256:7dcc8c155befb805b46a4f73a6410796230e53ae15813ea2c16ed110083d17a8'
+export const images=Object.freeze({base:image,rust:rustImage})
 const rustKit='0e2a1001604c1095554db2e552cd1514715bcad132cb840d4e4b052a7815a887'
 export async function hasRustImage(kit){
  if(kit!==rustKit)return false

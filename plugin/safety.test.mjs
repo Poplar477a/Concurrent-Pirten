@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
 
-import { fault, redact } from './safety.mjs';
+import { clearRedactionCache, fault, redact, redactionConfig } from './safety.mjs';
 
 const LOCAL_PATH = '[local path]';
 const PROTECTED = '[protected]';
@@ -210,3 +213,125 @@ test('preserve labelled non-contact formats, redact dotted phone and unknown num
  assert.equal(redact('电话 555.010.0199，备用。'),'电话 [redacted]，备用。')
  assert.equal(redact('电话 12345678 分机'),'电话 [redacted] 分机')
 })
+
+describe('redaction hardening', () => {
+  test('detects tokens hidden by zero-width characters, fullwidth forms, and JSON escapes', () => {
+    const zeroWidth = `key sk-\u200B${'a'.repeat(24)} end`;
+    assert.equal(redact(zeroWidth), 'key [protected] end');
+
+    assert.equal(redact('令牌：ｐａｓｓｗｏｒｄ＝placeholder'), '令牌：[protected]');
+    assert.equal(redact('ａｕｔｈｏｒｉｚａｔｉｏｎ：placeholder'), '[protected]');
+    assert.equal(redact('电话 １３８００１３８０００ 结束'), '电话 [redacted] 结束');
+
+    assert.equal(redact(`prefix \\u0073\\u006b-${'a'.repeat(20)}`), 'prefix [protected]');
+    assert.equal(redact(`prefix \\\\u0073k-${'a'.repeat(20)}`), 'prefix [protected]');
+
+    const encode = (value) => [...value]
+      .map((char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+      .join('');
+    const triple = encode(encode(encode('sk-abcdef')));
+    assert.equal(redact(`前缀 ${triple} 后缀`), '前缀 [protected] 后缀');
+  });
+
+  test('redacts complete private key blocks and literal credential forms', () => {
+    const body = `MIIEowIBAAKCAQEA${'x'.repeat(24)}`;
+    const pem = `before\n-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----\nafter`;
+    const redactedPem = redact(pem);
+    assert.equal(redactedPem, 'before\n[protected]\nafter');
+    assert(!redactedPem.includes(body));
+
+    assert.equal(redact('Authorization: Bearer abcdef1234567890'), '[protected]');
+    assert.equal(redact('Set-Cookie: sessionid=abcdef1234567890; Path=/'), '[protected]');
+    assert.equal(redact('path?sig=abcdef1234567890abcdef&x=1'), 'path[redacted]&x=1');
+    assert.equal(redact('jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop'), 'jwt [protected]');
+    assert.equal(redact('passwd=s3cr3tValue123456'), '[protected]');
+  });
+
+  test('redacts PII and keeps sentinel secrets out of output and fault objects', () => {
+    assert.equal(redact('身份证 11010519491231002X 请勿外传'), '身份证 [redacted] 请勿外传');
+    assert.equal(redact('host 192.168.1.100 user@example.invalid'), 'host [redacted] [redacted]');
+
+    const sentinel = 'S3NT1NEL-7f3a9c2d-never-echo';
+    const samples = [
+      `sk-${sentinel}`,
+      `-----BEGIN PRIVATE KEY-----\n${sentinel}\n-----END PRIVATE KEY-----`,
+      `Authorization: Bearer ${sentinel}`,
+      `Set-Cookie: sid=${sentinel}; Path=/`,
+      `https://example.invalid/file?token=${sentinel}`,
+      `path?sig=${sentinel}&x=1`,
+      `eyJhbGciOiJIUzI1NiJ9.${sentinel}.${sentinel}`,
+      `user-${sentinel}@example.invalid`,
+      `1101051949${sentinel.replace(/\D/g, '').padEnd(9, '0').slice(0, 9)}`,
+    ];
+    for (const sample of samples) {
+      const cleaned = redact(sample);
+      assert(!cleaned.includes(sentinel), sample);
+    }
+    const failure = fault({
+      name: 'Error',
+      message: `failed with ${samples[0]} at /tmp/placeholder/file`,
+      stderr: samples[4],
+      issues: [{ path: ['task'], code: 'invalid', message: samples[2] }],
+      cause: { code: 'EIO', message: samples[6] },
+    });
+    assert(!JSON.stringify(failure).includes(sentinel));
+  });
+
+  test('loads optional redaction.json terms and patterns without blocking on bad entries', () => {
+    const home = fs.mkdtempSync(join(os.tmpdir(), 'pirten-redact-'));
+    const dir = join(home, '.dsh', 'state', 'pirten');
+    fs.mkdirSync(dir, { recursive: true });
+    const original = os.homedir;
+    os.homedir = () => home;
+    try {
+      clearRedactionCache();
+      assert.equal(redact('note ProjectX'), 'note ProjectX');
+
+      fs.writeFileSync(join(dir, 'redaction.json'), JSON.stringify({
+        terms: ['ProjectX', 'internal.example', '', 123, 'x'.repeat(200)],
+        patterns: ['\\bEMP-[0-9]{6}\\b', '[', '(?<bad>', 'x'.repeat(300)],
+      }));
+      clearRedactionCache();
+      assert.equal(
+        redact('note projectx / EMP-123456 / ok'),
+        'note [protected] / [redacted] / ok',
+      );
+      assert.equal(redact('visit internal.example now'), 'visit [protected] now');
+      assert.deepEqual(redactionConfig(), { terms: 2, patterns: 1, ignored: 6 });
+
+      fs.writeFileSync(join(dir, 'redaction.json'), '{broken');
+      clearRedactionCache();
+      assert.equal(redact('note ProjectX'), 'note ProjectX');
+      assert.deepEqual(redactionConfig(), { terms: 0, patterns: 0, ignored: 1 });
+
+      fs.rmSync(join(dir, 'redaction.json'));
+      clearRedactionCache();
+      assert.deepEqual(redactionConfig(), { terms: 0, patterns: 0, ignored: 0 });
+    } finally {
+      os.homedir = original;
+      clearRedactionCache();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('caps redaction.json lists and ignores extras instead of throwing', () => {
+    const home = fs.mkdtempSync(join(os.tmpdir(), 'pirten-redact-'));
+    const dir = join(home, '.dsh', 'state', 'pirten');
+    fs.mkdirSync(dir, { recursive: true });
+    const original = os.homedir;
+    os.homedir = () => home;
+    try {
+      const terms = Array.from({ length: 70 }, (_, index) => `term${index}zz`);
+      const patterns = Array.from({ length: 40 }, (_, index) => `zq${index}-[0-9]{4}`);
+      fs.writeFileSync(join(dir, 'redaction.json'), JSON.stringify({ terms, patterns }));
+      clearRedactionCache();
+      assert.deepEqual(redactionConfig(), { terms: 64, patterns: 32, ignored: 14 });
+      assert.equal(redact('term0zz and term65zz'), '[protected] and term65zz');
+      assert.equal(redact('zq0-1234 and zq35-1234'), '[redacted] and zq35-1234');
+    } finally {
+      os.homedir = original;
+      clearRedactionCache();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

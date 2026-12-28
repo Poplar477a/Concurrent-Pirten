@@ -4,7 +4,7 @@ const clock=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false})
 const date=t=>new Date(t).toLocaleString('zh-CN',{hour12:false})
 const duration=s=>s==null?'—':Math.floor(s/60)+' 分 '+Math.floor(s%60)+' 秒'
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-const flags={transport_hold:'集中断流保护',transport_store_failed:'断流记录写入失败',auth_failed:'认证或权限异常',upstream_error:'上游响应异常',telemetry_unavailable:'用量记录异常',tool_result_pending:'工具结果未配对',rules_changed:'本槽规则缺失或内容改变',budget_stop:'上下文保护停止 · 保留现场',second_pass_incomplete:'追加复核未完成，保留现场',length_short:'低于 18 次，暂停扩容',length_unknown:'调用计数无法核实',length_handoff:'已到交接线',length_limit:'已到平台上限',stream_interrupted:'模型响应流中断',rate_limited:'服务端限流',startup_error:'启动失败，停止派发',interrupted:'批次已中止，未确认模型调用',not_started:'未派发',batch_frozen:'因批次冻结未派发',preparation_failed:'容器准备失败',execution_timeout:'等待退出文件超时',execution_error:'执行阶段异常',provider_denied:'服务端拒绝请求',archive_or_run_failed:'执行或归档异常',seal_failed:'容器封存失败',worker_rejected:'工作进程异常',git_invalid:'Git 归属校验失败',session_count:'会话数量异常',audit_review:'Git 审计需复核',exit_unknown:'无退出记录',nonzero_exit:'执行失败',usage_unknown:'暂无调用数据',below_18:'低于 18 次',handoff_required:'达到预算交接线',limit_reached:'达到上限',no_tools_seen:'未检测到工具调用',no_committed_diff:'无提交差异',dirty:'存在未提交改动',outside_ownership:'变更越界'}
+const flags={transport_hold:'集中断流保护',transport_store_failed:'断流记录写入失败',secret_found:'改动命中敏感信息扫描',auth_failed:'认证或权限异常',upstream_error:'上游响应异常',telemetry_unavailable:'用量记录异常',tool_result_pending:'工具结果未配对',rules_changed:'本槽规则缺失或内容改变',budget_stop:'上下文保护停止 · 保留现场',second_pass_incomplete:'追加复核未完成，保留现场',length_short:'低于 18 次，暂停扩容',length_unknown:'调用计数无法核实',length_handoff:'已到交接线',length_limit:'已到平台上限',stream_interrupted:'模型响应流中断',rate_limited:'服务端限流',startup_error:'启动失败，停止派发',interrupted:'批次已中止，未确认模型调用',not_started:'未派发',batch_frozen:'因批次冻结未派发',preparation_failed:'容器准备失败',execution_timeout:'等待退出文件超时',execution_error:'执行阶段异常',provider_denied:'服务端拒绝请求',archive_or_run_failed:'执行或归档异常',seal_failed:'容器封存失败',worker_rejected:'工作进程异常',git_invalid:'Git 归属校验失败',session_count:'会话数量异常',audit_review:'Git 审计需复核',exit_unknown:'无退出记录',nonzero_exit:'执行失败',usage_unknown:'暂无调用数据',below_18:'低于 18 次',handoff_required:'达到预算交接线',limit_reached:'达到上限',no_tools_seen:'未检测到工具调用',no_committed_diff:'无提交差异',dirty:'存在未提交改动',outside_ownership:'变更越界'}
 const labels={blocked_403:'服务端拒绝 · 403',blocked_auth:'服务端拒绝',pending:'执行中或排队',finished:'执行已结束',needs_review:'待核对',preflight_failed:'预检失败'}
 async function api(path){
  const r=await fetch(path,{headers:{'X-Pirten-View':'1'},signal:AbortSignal.timeout(50000)})
@@ -333,6 +333,76 @@ $('resumeRemedy').onclick=async()=>{
  refresh(true)
 }
 $('refresh').onclick=()=>refresh(true)
+async function loadEmergency(){
+ $('emergencyMessage').textContent='读取封存会话问题清单…'
+ try{
+   const data=await api('/emergency')
+   const items=data.items||[]
+   $('emergencyMessage').textContent='当前可原地修复 '+data.count+' 个封存槽位；并发占用 '+(data.occupied??'—')+' / '+(data.policy?.limit??'—')+'。清单来自封存记录快照，执行前会核对容器与会话现场。'
+   const box=$('emergencyRows');box.replaceChildren()
+   if(!items.length){const p=document.createElement('p');p.textContent='没有待修复的封存槽位。';box.append(p)}
+   for(const item of items.slice(0,40)){
+     const details=document.createElement('details');details.className='task'
+     const summary=document.createElement('summary')
+     summary.textContent=item.batch+' · '+item.slot+' · '+(item.calls??'?')+' 次 · '+(item.issues||[]).join('、')
+     details.append(summary)
+     const line=document.createElement('div');line.className='tools'
+     const input=document.createElement('input')
+     input.placeholder='可选续问，留空使用默认同会话续问';input.maxLength=8000
+     input.style.flex='1';input.style.minWidth='0'
+     const check=document.createElement('button');check.type='button';check.textContent='核对现场'
+     check.dataset.emergencyInspect=item.batchId+'|'+item.slot
+     const run=document.createElement('button');run.type='button';run.textContent='同会话紧急修复'
+     run.dataset.emergencyRun=item.batchId+'|'+item.slot
+     line.append(input,check,run);details.append(line)
+     const small=document.createElement('small')
+     small.textContent='容器 '+item.container+' · 退出 '+item.exit+' · Git 审计 '+(item.gitAudit||'—')+' · 封存记录 '+(item.archived?'已归档':'待复核')
+     details.append(small)
+     box.append(details)
+   }
+   const runs=$('emergencyRuns');runs.replaceChildren()
+   for(const r of (data.runs||[]).slice(0,8)){
+     const p=document.createElement('p');p.className='muted'
+     p.textContent=['修复 '+String(r.runId||'').slice(0,8),r.slot,r.phase,r.exit!=null?'exit '+r.exit:'',
+       r.callsBefore!=null?'调用 '+r.callsBefore+(r.callsAfter!=null?' → '+r.callsAfter:''):'',
+       r.sessionPreserved===false?'会话文件变化':'',r.outsideFiles?.length?'越界 '+r.outsideFiles.length+' 个文件':'',
+       r.note||''].filter(Boolean).join(' · ')
+     runs.append(p)
+   }
+ }catch{$('emergencyMessage').textContent='无法读取封存会话清单。'}
+}
+$('inspectEmergency').onclick=loadEmergency
+$('emergencyRows').addEventListener('click',async e=>{
+ const btn=e.target.closest('button')
+ if(!btn)return
+ const key=btn.dataset.emergencyInspect||btn.dataset.emergencyRun
+ if(!key)return
+ const [batch,slot]=key.split('|')
+ const input=btn.closest('details')?.querySelector('input')
+ if(btn.dataset.emergencyInspect){
+   btn.disabled=true
+   $('emergencyMessage').textContent='核对 '+slot+' 的封存容器与会话现场…'
+   try{
+     const r=await accountPost('/emergency',{action:'inspect',batch,slot})
+     $('emergencyMessage').textContent=r.eligible
+       ?('可修复：会话 '+r.session?.id+'，实际调用 '+r.session?.calls+' 次；'+(r.git?.recordStale?'封存记录落后于容器，但改动均在独占清单内；':'')+'未提交文件 '+r.git?.dirtyFiles?.length+' 个')
+       :('不可修复：'+(r.blocked||'未知')+(r.detail?' · '+r.detail:''))
+   }catch{$('emergencyMessage').textContent='现场核对失败，保留封存状态。'}
+   finally{btn.disabled=false}
+   return
+ }
+ if(!confirm('确认在封存会话 '+batch.slice(0,12)+' · '+slot+' 内补发 codex exec resume？将沿用原账户并占用 1 个并发名额。'))return
+ btn.disabled=true
+ $('emergencyMessage').textContent='正在准备同会话续跑…'
+ try{
+   const r=await accountPost('/emergency',{action:'run',batch,slot,prompt:input?.value||undefined})
+   $('emergencyMessage').textContent=r.ok
+     ?('已启动同会话修复：run '+r.runId+'（调用 '+r.callsBefore+' 次起，占用 '+r.occupied+' / '+r.policy?.limit+'）。面板运行期间每 5 秒自动收尾并停止容器；若面板被关闭可用命令行 status '+r.runId+' --wait 收尾。')
+     :('未启动：'+(r.code||'')+' '+(r.message||''))
+   if(r.ok)loadEmergency()
+ }catch{$('emergencyMessage').textContent='未确认启动结果，先刷新清单再决定，禁止重复提交。'}
+ finally{btn.disabled=false}
+})
 let timer,stream,lastBatch,lastData,current,dirtyLimit=false,saving=false
 let managing=false,chosen=null
 function updateAccounts(x){
@@ -500,3 +570,4 @@ $('timer').onchange=()=>{
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('timer').value!=='0')refresh()})
 schedule()
 refresh()
+loadEmergency()

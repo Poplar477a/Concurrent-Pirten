@@ -105,11 +105,37 @@ def verify_branches(items):
         require(git('rev-parse',resolve_ref(branch)+'^{tree}').decode().strip()==tree,branch)
     print('All 769 r2 paths and both original telemetry trees verified.')
 
+def rewrite_main():
+    path = ROOT / 'audit' / 'main.tsv'
+    raw = path.read_text(encoding='utf-8-sig')
+    lines = raw.splitlines()
+    require(bool(lines), 'empty main.tsv')
+    header, body = lines[0], lines[1:]
+    require(header.split('\t') == ['path', 'sha256'], 'main.tsv header')
+    rows_out, changed = [], 0
+    for line in body:
+        if not line.strip():
+            continue
+        parts = line.split('\t')
+        require(len(parts) == 2, 'main.tsv row')
+        name, old = parts
+        file = safe(ROOT, name)
+        require(file.is_file(), 'missing ' + name)
+        new = digest(file.read_bytes())
+        if new != old:
+            changed += 1
+        rows_out.append(name + '\t' + new)
+    path.write_bytes(('\ufeff' + header + '\n' + '\n'.join(rows_out) + '\n').encode('utf-8'))
+    print('Updated audit/main.tsv entries:', changed)
+
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepare',action='store_true',help='restore the packaged dependency offline')
     parser.add_argument('--all',action='store_true',help='also check reference and historical Git branches')
+    parser.add_argument('--write',action='store_true',help='rewrite audit/main.tsv hashes from the current working tree before verifying')
     opt=parser.parse_args()
+    if opt.write:
+        rewrite_main()
     entries,library = verify_local()
     if opt.all:
         verify_branches(entries)

@@ -6,7 +6,7 @@ import {guard,protectedPath,outsideCount} from './guard.mjs'
 import {bindBatch,policy,acquireSeat,freeSeat} from './limits.mjs'
 import {archiveSlot,vault,inspect,prepare,hasRustImage,execute,docker,location,loadPlan} from './isolation.mjs'
 import {homedir} from 'node:os'
-import {join} from 'node:path'
+import {dirname,join} from 'node:path'
 import fs from 'node:fs'
 import {execFile,spawn} from 'node:child_process'
 import {promisify} from 'node:util'
@@ -137,8 +137,10 @@ export async function start(w,head,id,scope){
 }
 function writeAtomic(file,value){
  const temp=file+'.'+randomUUID()
- fs.writeFileSync(temp,JSON.stringify(value))
- fs.renameSync(temp,file)
+ const fd=fs.openSync(temp,'wx')
+ try{fs.writeSync(fd,JSON.stringify(value));fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
+ try{fs.renameSync(temp,file)}catch(error){try{fs.unlinkSync(temp)}catch{};throw error}
+ try{const dir=fs.openSync(dirname(file),'r');try{fs.fsyncSync(dir)}finally{fs.closeSync(dir)}}catch{}
 }
 async function measure(w,id,head,t,cid,exit,expectedRules){
  const {key,slot}=location(id,t.slot)
@@ -172,6 +174,15 @@ export function annotateStream(metrics,exit,reason){
  metrics.error=fault({code:'STREAM_INTERRUPTED',exit,cause:metrics.error,message:'模型响应流中断',detail:reason==='DECODE'?'响应体解码失败':reason==='SEND'?'发送请求失败，服务端受理状态未知':'响应未接收完整',retryable:false,next:'保留现场并检查未提交文件，不自动复投'},'transport')
 }
 const errorRecord=e=>fault(e,'worker')
+export function applySecretScan(metrics){
+ const findings=Array.isArray(metrics?.secretFindings)?metrics.secretFindings.filter(x=>typeof x==='string'&&/^[a-z0-9_]{2,32}$/.test(x)):[]
+ if(!findings.length)return metrics
+ metrics.gitAudit='review'
+ metrics.flags=Array.isArray(metrics.flags)?metrics.flags:[]
+ if(!metrics.flags.includes('secret_found'))metrics.flags.push('secret_found')
+ metrics.error??=fault({code:'CONTENT_REVIEW',message:'Git 改动命中内容安全扫描规则，已保留现场待人工复核',detail:'rules='+findings.length},'audit')
+ return metrics
+}
 export function budgetIssue(m){
  if(m.governor==='stop'||m.calls>=86||m.peakInput>=225000)return 'BUDGET_STOP'
  if(m.pendingTools||m.unmatchedTools)return 'TOOL_RESULT_PENDING'
@@ -184,13 +195,15 @@ export function engineeringCheckpoint(id,slot,base,m){
   pendingTools:m.pendingTools,unmatchedTools:m.unmatchedTools,usageHealthy:m.usageHealthy,
   dirtyCount:m.dirtyCount,commitCount:m.commitCount,outside:m.outside,streamFailure:m.streamFailure,
   providerStatus:m.providerDenied,retained:!!m.sealed&&!m.released,replayAllowed:false,
+  patchSha256:typeof m.patchSha256==='string'?m.patchSha256:null,secretFindings:Array.isArray(m.secretFindings)?m.secretFindings:[],
   issue:budgetIssue(m)||m.error?.code,requiresReview:true}
 }
 export function shouldReview(m,run){
  return !m.sealed&&!m.archived&&!m.notStarted&&!budgetIssue(m)&&run.exit===0&&!run.error&&!run.timedOut&&m.gitAudit==='verified'&&m.gitVerified&&m.sessions===1&&
   m.pirtenModelMatched&&m.highEffort&&!m.error&&!m.streamFailure&&!m.providerDenied&&!m.uncommitted&&
   m.outside===0&&m.changed>0&&m.tools>0&&m.calls>0&&lengthState(m)==='short'&&
-  m.peakInput>0&&m.peakInput<160000&&Number.isSafeInteger(m.lastInput)&&m.lastInput>0&&!m.secondPass
+  m.peakInput>0&&m.peakInput<160000&&Number.isSafeInteger(m.lastInput)&&m.lastInput>0&&!m.secondPass&&
+  !(m.secretFindings?.length)
 }
 export async function work(id,io={}){
   const root=io.root||state,dir=join(root,id)
@@ -313,7 +326,7 @@ export async function work(id,io={}){
           try{run=await executeSlot(loc,id,plan.scope.account,provider)}
           finally{executing--}
           exit=run.exit
-          metrics=await measureSlot(w,id,t.prior?.head||head,t,loc.cid,exit,loc.rulesHash)
+          metrics=applySecretScan(await measureSlot(w,id,t.prior?.head||head,t,loc.cid,exit,loc.rulesHash))
           if(plan.scope.native&&shouldReview(metrics,run)&&!held(slot,true)){
             const active=readPolicy(root)
             if(active.account===account&&active.provider===provider){
@@ -323,7 +336,7 @@ export async function work(id,io={}){
               try{run=await executeSlot(loc,id,account,provider,{secondPass:first})}
               finally{executing--}
               exit=run.exit
-              metrics=await measureSlot(w,id,t.prior?.head||head,t,loc.cid,exit,loc.rulesHash)
+              metrics=applySecretScan(await measureSlot(w,id,t.prior?.head||head,t,loc.cid,exit,loc.rulesHash))
               metrics.secondPass={before:first.calls,after:metrics.calls,exit}
               if(exit!==0||!(metrics.calls>first.calls)||metrics.sessions!==1){
                 metrics.gitAudit='review'
@@ -367,7 +380,11 @@ export async function work(id,io={}){
             try{
               const guard=recordFailure(root,plan.scope,id,slot,metrics.streamFailure)
               if(guard.paused)metrics.transportHold=true
-            }catch{metrics.flags.push('transport_store_failed');pauseBatch(slot,'transport_store_failed')}
+            }catch(error){
+              metrics.flags.push('transport_store_failed')
+              metrics.transportStoreError=String(error?.code||'TRANSPORT_STORE_UNAVAILABLE').slice(0,64)
+              pauseBatch(slot,'transport_store_failed')
+            }
           }
           if(metrics.gitAudit==='review'){
             metrics.flags.push('audit_review')

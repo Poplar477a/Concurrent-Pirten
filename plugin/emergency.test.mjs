@@ -1,0 +1,210 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {digest} from './core.mjs'
+import {location} from './isolation.mjs'
+import {listEmergency,sealedIssues,buildEmergencyPrompt,validatePrompt,parseDirty,allowedFile,validateSlotRead,
+ inspectEmergency,runEmergency,collectEmergency} from './emergency.mjs'
+
+const SID='01a2bc90-4d81-7c82-be62-f1f2aea6f068',CID='c'.repeat(64),BASE='a'.repeat(40),NEXT='b'.repeat(40)
+
+function makeState(){
+ const state=mkdtempSync(join(tmpdir(),'pirten-emergency-'))
+ const scope={account:'original',provider:'free',native:true,channel:'pirten',mode:'implement',maxTasks:2,fingerprint:'f'.repeat(64)}
+ const head=BASE
+ const w={project:'demo',parallel:2,tasks:[
+  {slot:'task7',estimated_turns:24,owned_files:['src/a.rs'],task:'修复解析模块并补齐边界测试用例，确保离线可验证并且不扩大文件范围。'.repeat(2),acceptance:'rustc --test 全部通过，仅改独占文件'},
+  {slot:'task8',estimated_turns:24,owned_files:['src/b.rs'],task:'实现另一个模块并补齐边界测试用例，确保离线可验证并且不扩大文件范围。'.repeat(2),acceptance:'rustc --test 全部通过，仅改独占文件'}
+ ]}
+ const id=digest(w,head,scope)
+ const dir=join(state,id)
+ fs.mkdirSync(dir,{recursive:true})
+ fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({version:2,account:'original',provider:'free',channel:'pirten',head,key:'p'+id.slice(0,15),w:{project:'demo',parallel:2,tasks:w.tasks.map(t=>({slot:t.slot}))}}))
+ const failed={calls:9,peakInput:22000,sealed:true,archived:false,gitAudit:'review',commit:head,error:{code:'STREAM_INTERRUPTED'},streamFailure:'DISCONNECTED',flags:['nonzero_exit','below_18','no_committed_diff','stream_interrupted','audit_review']}
+ for(const slot of ['task7','task8']){
+  fs.writeFileSync(join(dir,slot+'.final'),JSON.stringify({result:{slot,exit:1,seconds:20},metrics:failed}))
+  fs.writeFileSync(join(dir,slot+'.prepared'),JSON.stringify({cid:CID,at:1,rulesHash:'r'.repeat(64),promptHash:'p'.repeat(64)}))
+  fs.writeFileSync(join(dir,slot+'.live'),JSON.stringify({cid:CID,at:2,phase:'executing'}))
+ }
+ fs.writeFileSync(join(state,'limits.json'),JSON.stringify({account:'developer',rev:8,limit:2,confirmed:2,
+  accounts:[{id:'original',name:'原账户',provider:'free',limit:32,confirmed:32},{id:'developer',name:'开发者计划',provider:'ws',limit:2,confirmed:2}]}))
+ return {state,id,dir,plan:{w,head,scope}}
+}
+function fakeBackend(fix,options={}){
+ const {id}=fix
+ const statuses=Object.fromEntries(fix.plan.w.tasks.map(t=>[t.slot,options.status||'exited']))
+ const slotOf=name=>name.slice(name.lastIndexOf('-')+1)
+ const ctx={mode:options.mode||'before',inputs:[],launches:[],starts:0,stops:0,statuses}
+ const read=loc=>{
+  const slot=loc.dir.split('/').pop()
+  if(ctx.mode==='lost')return {ok:true,sessionFiles:1,session:{id:SID,metaId:SID,cwd:loc.dir,metaType:'session_meta',calls:20,malformed:0},
+   markers:{start:'1000'},runnerAlive:false,budget:{stage:'normal',calls:20,peak:30000},head:BASE,dirty:'',runtime:{budget:true,assignment:true},hooks:true,config:true,
+   handoff:{exists:true,bytes:100,sha256:'1'.repeat(64),sections:1}}
+  if(ctx.mode==='before'||(ctx.mode==='done'&&slot!=='task7'))return {ok:true,sessionFiles:1,session:{id:SID,metaId:SID,cwd:loc.dir,metaType:'session_meta',calls:9,malformed:0},
+   markers:{},budget:{stage:'normal',calls:9,peak:22000},head:BASE,dirty:'',runtime:{budget:true,assignment:true},hooks:true,config:true,
+   handoff:{exists:true,bytes:100,sha256:'1'.repeat(64),sections:1}}
+  return {ok:true,sessionFiles:1,session:{id:SID,metaId:SID,cwd:loc.dir,metaType:'session_meta',calls:26,malformed:0},
+   markers:{start:'1000',exit:'0',end:'2000'},runnerAlive:false,budget:{stage:'normal',calls:26,peak:30000},head:NEXT,dirty:'',
+   runtime:{budget:true,assignment:true},hooks:true,config:true,handoff:{exists:true,bytes:180,sha256:'2'.repeat(64),sections:5}}
+ }
+ const deps={
+  watch:false,
+  loadPlan:async key=>{assert.equal(key,id);return {w:fix.plan.w,head:fix.plan.head,scope:fix.plan.scope}},
+  inspectContainer:async(_id,slot)=>({cid:CID,loc:location(id,slot),status:statuses[slot]||'exited',name:location(id,slot).name}),
+  start:async name=>{statuses[slotOf(name)]='running';ctx.starts++},
+  stop:async name=>{statuses[slotOf(name)]='exited';ctx.stops++},
+  status:async name=>statuses[slotOf(name)]||'exited',
+  readSlot:async(_cid,loc)=>read(loc),
+  gitRange:async(_cid,_loc,from,to)=>{if(from===to)return {count:0,names:[]};return {count:to===NEXT?1:0,names:to===NEXT?['src/a.rs']:[]}},
+  input:async(args,data)=>{ctx.inputs.push({args,data})},
+  launch:async payload=>{ctx.launches.push(payload)}
+ }
+ ctx.interrupt=()=>{ctx.mode='lost'}
+ ctx.complete=()=>{ctx.mode='done'}
+ return {ctx,deps}
+}
+
+test('sealed issues classify failures and short sessions',()=>{
+ const bad={sealed:true,archived:false,gitAudit:'review',calls:9,commit:BASE,error:{code:'STREAM_INTERRUPTED'},streamFailure:'DISCONNECTED',flags:['stream_interrupted']}
+ const issues=sealedIssues(bad,1)
+ for(const expected of ['not_archived','audit_review','nonzero_exit','error:STREAM_INTERRUPTED','stream:DISCONNECTED','below_18'])assert(issues.includes(expected),expected)
+ const healthy={sealed:true,archived:true,gitAudit:'verified',calls:25,commit:BASE}
+ assert.deepEqual(sealedIssues(healthy,0),[])
+ assert(sealedIssues({...healthy,calls:10},0).includes('below_18'))
+ assert(sealedIssues({...healthy,released:true},0).includes('released'))
+})
+
+test('emergency prompt and validation stay bounded and same-session',()=>{
+ const text=validatePrompt('  请继续完成原任务并补充测试。\r\n不要新建会话。  ')
+ assert(text.includes('不要新建会话'))
+ assert.throws(()=>validatePrompt('短'),{code:'INVALID_PROMPT'})
+ assert.throws(()=>validatePrompt('x'.repeat(8001)),{code:'INVALID_PROMPT'})
+ assert.throws(()=>validatePrompt('x\u0000'.repeat(20)),{code:'INVALID_PROMPT'})
+ const prompt=buildEmergencyPrompt({slot:'task7',task:'实现解析模块并补测试\n请先核对现有源码、测试入口与实际依赖，再依据任务逐项验证',acceptance:'离线测试通过',files:['src/a.rs','tests/test_a.py'],calls:9,peak:22000,issues:['stream:DISCONNECTED','below_18']})
+ assert(prompt.includes('同一会话续问'))
+ assert(prompt.includes('HANDOFF-task7.md'))
+ assert(prompt.includes('src/a.rs, tests/test_a.py'))
+ assert(prompt.includes('当前 9 次'))
+ assert(prompt.includes('不新建会话'))
+ assert(!prompt.includes('请先核对现有源码'))
+})
+
+test('dirty parsing and ownership checks',()=>{
+ assert.deepEqual(parseDirty('A  mobile-kb/src/x.py\n M a/b.rs\nR  old.rs -> new.rs\n'),['mobile-kb/src/x.py','a/b.rs','new.rs'])
+ assert.equal(allowedFile(['src/a.rs','dir/'],'dir/sub/file.py'),true)
+ assert.equal(allowedFile(['src/a.rs'],'src/b.rs'),false)
+})
+
+test('validateSlotRead rejects session, ownership and baseline mismatches',()=>{
+ const loc={dir:'/workspace-wt/pkey/task7'}
+ const metrics={calls:9}
+ const owned=['src/a.rs']
+ const read={ok:true,sessionFiles:1,session:{id:SID,metaId:SID,cwd:loc.dir,metaType:'session_meta',calls:9},head:BASE,dirty:'',runtime:{budget:true,assignment:true},hooks:true,config:true,handoff:{exists:true,bytes:1,sha256:'x',sections:0}}
+ const range={count:0,names:[]}
+ const ok=validateSlotRead(read,{metrics,loc,owned,base:BASE,expectedHead:BASE,range})
+ assert.equal(ok.sessionId,SID)
+ assert.equal(ok.recordStale,false)
+ assert.throws(()=>validateSlotRead({...read,sessionFiles:2},{metrics,loc,owned,base:BASE,expectedHead:BASE,range}),{code:'SESSION_COUNT'})
+ assert.throws(()=>validateSlotRead({...read,session:{...read.session,cwd:'/workspace-wt/pkey/task8'}},{metrics,loc,owned,base:BASE,expectedHead:BASE,range}),{code:'SESSION_MISMATCH'})
+ assert.throws(()=>validateSlotRead({...read,session:{...read.session,calls:5}},{metrics,loc,owned,base:BASE,expectedHead:BASE,range}),{code:'SESSION_MISMATCH'})
+ assert.throws(()=>validateSlotRead(read,{metrics,loc,owned,base:BASE,expectedHead:BASE,range:{count:1,names:['src/other.rs']}}),{code:'OUTSIDE_OWNERSHIP'})
+ assert.throws(()=>validateSlotRead({...read,dirty:' M src/other.rs'},{metrics,loc,owned,base:BASE,expectedHead:BASE,range}),{code:'OUTSIDE_OWNERSHIP'})
+ assert.throws(()=>validateSlotRead({...read,runtime:{budget:false,assignment:true}},{metrics,loc,owned,base:BASE,expectedHead:BASE,range}),{code:'RUNTIME_INCONSISTENT'})
+ const stale=validateSlotRead({...read,head:NEXT},{metrics,loc,owned,base:BASE,expectedHead:BASE,range:{count:1,names:['src/a.rs']}})
+ assert.equal(stale.recordStale,true)
+})
+
+test('list reports retained sealed problems and hides healthy or released slots',()=>{
+ const fix=makeState(),id=fix.id
+ const healthy={calls:25,peakInput:30000,sealed:true,archived:true,gitAudit:'verified',commit:BASE}
+ const short={...healthy,calls:12,released:true}
+ fs.writeFileSync(join(fix.dir,'task1.final'),JSON.stringify({result:{slot:'task1',exit:0},metrics:healthy}))
+ fs.writeFileSync(join(fix.dir,'task3.final'),JSON.stringify({result:{slot:'task3',exit:0},metrics:short}))
+ fs.writeFileSync(join(fix.dir,'plan.json'),JSON.stringify({...JSON.parse(fs.readFileSync(join(fix.dir,'plan.json'),'utf8')),w:{project:'demo',parallel:4,tasks:[{slot:'task1'},{slot:'task3'},{slot:'task7'},{slot:'task8'}]}}))
+ const only=listEmergency({state:fix.state})
+ assert.deepEqual(only.items.map(x=>x.slot).sort(),['task7','task8'])
+ const one=listEmergency({state:fix.state,batch:id.slice(0,8)})
+ assert.equal(one.count,2)
+ assert(one.items.every(x=>x.batchId===id&&x.container.startsWith('pirten-p')))
+ const all=listEmergency({state:fix.state,includeReleased:true})
+ assert(all.items.some(x=>x.slot==='task3'&&x.released))
+ rmSync(fix.state,{recursive:true,force:true})
+})
+
+test('run, concurrency cap, and collect finalize a sealed session',async()=>{
+ const fix=makeState(),id=fix.id
+ const {ctx,deps}=fakeBackend(fix)
+ const inspected=await inspectEmergency(id.slice(0,8),'task7',{state:fix.state,deps})
+ assert.equal(inspected.eligible,true)
+ assert.equal(inspected.session.calls,9)
+ assert.equal(ctx.statuses.task7,'exited')
+ const first=await runEmergency({batch:id.slice(0,8),slot:'task7',state:fix.state,deps})
+ assert.equal(first.ok,true)
+ assert.equal(first.phase,'launched')
+ assert.equal(first.sessionId,SID)
+ assert.equal(first.callsBefore,9)
+ assert.equal(first.occupied,1)
+ assert.equal(ctx.statuses.task7,'running')
+ assert(ctx.inputs.some(x=>x.data.includes('同一会话续问')))
+ assert(ctx.inputs.every(x=>!JSON.stringify(x).includes('PIRTEN_API_KEY')))
+ assert.equal(ctx.launches.length,1)
+ const second=await runEmergency({batch:id.slice(0,8),slot:'task8',state:fix.state,deps})
+ assert.equal(second.ok,true)
+ assert.equal(second.occupied,2)
+ await assert.rejects(()=>runEmergency({batch:id.slice(0,8),slot:'task7',state:fix.state,deps}),{code:'EMERGENCY_BUSY'})
+ ctx.complete()
+ const done=await collectEmergency(first.runId,{state:fix.state,deps})
+ assert.equal(done.phase,'done')
+ assert.equal(done.exit,0)
+ assert.equal(done.callsAfter,26)
+ assert.equal(done.peakAfter,30000)
+ assert.equal(done.sessionPreserved,true)
+ assert.equal(done.commitsAdded,1)
+ assert.deepEqual(done.outsideFiles,[])
+ assert.equal(done.handoffUpdated,true)
+ assert.equal(done.commitAfter,NEXT)
+ assert.equal(ctx.statuses.task7,'exited')
+ assert.equal(ctx.statuses.task8,'running')
+ rmSync(fix.state,{recursive:true,force:true})
+})
+
+test('runner exit without receipts becomes interrupted and reseals the container',async()=>{
+ const fix=makeState(),id=fix.id
+ const {ctx,deps}=fakeBackend(fix)
+ const started=await runEmergency({batch:id.slice(0,8),slot:'task7',state:fix.state,deps})
+ assert.equal(started.phase,'launched')
+ ctx.interrupt()
+ const final=await collectEmergency(started.runId,{state:fix.state,deps})
+ assert.equal(final.phase,'interrupted')
+ assert.equal(final.note,'runner_exited_without_receipt')
+ assert.equal(final.callsObserved,20)
+ assert.equal(ctx.statuses.task7,'exited')
+ rmSync(fix.state,{recursive:true,force:true})
+})
+
+test('seats and stale active records count against the shared cap',async()=>{
+ const fix=makeState(),id=fix.id
+ fs.writeFileSync(join(fix.state,'seat-0'),id)
+ fs.writeFileSync(join(fix.state,'seat-1'),id)
+ const {deps}=fakeBackend(fix)
+ await assert.rejects(()=>runEmergency({batch:id.slice(0,8),slot:'task7',state:fix.state,deps}),{code:'EMERGENCY_BUSY'})
+ rmSync(fix.state,{recursive:true,force:true})
+})
+
+test('unsealed, released and running containers are rejected with explicit codes',async()=>{
+ const fix=makeState(),id=fix.id
+ const {deps}=fakeBackend(fix)
+ const finalPath=join(fix.dir,'task7.final'),original=JSON.parse(fs.readFileSync(finalPath,'utf8'))
+ fs.writeFileSync(finalPath,JSON.stringify({...original,metrics:{...original.metrics,sealed:false}}))
+ await assert.rejects(()=>inspectEmergency(id.slice(0,8),'task7',{state:fix.state,deps}),{code:'NOT_SEALED'})
+ fs.writeFileSync(finalPath,JSON.stringify({...original,metrics:{...original.metrics,released:true}}))
+ await assert.rejects(()=>runEmergency({batch:id.slice(0,8),slot:'task7',state:fix.state,deps}),{code:'SEALED_RELEASED'})
+ fs.writeFileSync(finalPath,JSON.stringify(original))
+ const running=await inspectEmergency(id.slice(0,8),'task7',{state:fix.state,deps:{...deps,inspectContainer:async(_id,slot)=>({cid:CID,loc:location(id,slot),status:'running',name:location(id,slot).name})}})
+ assert.equal(running.eligible,false)
+ assert.equal(running.blocked,'CONTAINER_RUNNING')
+ rmSync(fix.state,{recursive:true,force:true})
+})

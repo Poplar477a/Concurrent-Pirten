@@ -9,9 +9,9 @@ const rules=[
 ]
 export function guard(task,acceptance,unsafe,Block){
  for(const [fieldName,field] of [['task',task],['acceptance',acceptance]]){
-   const reject=(reason,code,match)=>{
+   const reject=(reason,code)=>{
      const e=new Block('拒绝派发：'+reason)
-     e.issues=[{path:[fieldName],code,message:reason+(match?'（命中“'+match+'”）':'')}]
+     e.issues=[{path:[fieldName],code,message:reason}]
      e.next='按 issues 中的任务序号和字段核实意图并修正预检。不得取消安全限制或重投已执行任务'
      throw e
    }
@@ -24,7 +24,7 @@ export function guard(task,acceptance,unsafe,Block){
    const checked=screened.replace(/(修复|修正|排查|验证|复现|测试|覆盖)(?:在)?跳过检查(?=时(?:的)?(?:探针|锁守卫|回调|析构|对象|缓存|设备|状态机|句柄|资源|指针|线程|迭代器|引用计数)[^，,。;；\n]{0,40}(?:异常|错误|重入|泄漏|失效|死锁|崩溃|阻塞|析构|竞态|释放|越界|回归|风险))/gu,'$1条件分支')
    for(const [pattern,reason] of rules){
      const hit=pattern.exec(checked)
-     if(hit)reject(reason,'TASK_POLICY',reason==='越权、复投或绕过审计'?hit[0].slice(0,40):'')
+     if(hit)reject(reason,'TASK_POLICY')
    }
  }
 }

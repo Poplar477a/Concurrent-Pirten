@@ -3,13 +3,17 @@
   "version": "2.9.5",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
   },
   "scripts": {
-    "test": "node --test recovery.test.mjs continuity.test.mjs continuity-flow.test.mjs handoff-flow.test.mjs handoff.test.mjs bindings.test.mjs test.mjs native.test.mjs inherit.test.mjs pipe.test.mjs safety.test.mjs guard.test.mjs intent.test.mjs toolchain.test.mjs ramp.test.mjs parallel-intent.test.mjs combine.test.mjs mediation.test.mjs"
+    "check": "node --check native.mjs && node --check coordinator.mjs && node --check core.mjs && node --check dashboard.mjs && node --check emergency.mjs && node --check worker.mjs && node --check remedy.mjs && node --check transport.mjs && node --check view.js && npm test",
+    "test": "node --test recovery.test.mjs continuity.test.mjs continuity-flow.test.mjs handoff-flow.test.mjs handoff.test.mjs bindings.test.mjs test.mjs native.test.mjs inherit.test.mjs pipe.test.mjs safety.test.mjs guard.test.mjs intent.test.mjs toolchain.test.mjs ramp.test.mjs parallel-intent.test.mjs combine.test.mjs mediation.test.mjs emergency.test.mjs bundle.test.mjs transport.test.mjs reliability.test.mjs dashboard.test.mjs scan.test.mjs"
   },
   "dependencies": {
     "zod": "3.25.76"

@@ -3,7 +3,7 @@
       config:
         id: pirten-review
         name: Pirten 隔离开发
-        description:主会话负责取源与派发。普通问题自动复核，明确开发时协作实现并核对 Git 归档。
+        description: 主会话负责取源与派发。普通问题自动复核，明确开发时协作实现并核对 Git 归档。
         order: 5
         plugins:
           - id: persona

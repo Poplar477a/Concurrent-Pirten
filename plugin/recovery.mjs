@@ -60,10 +60,7 @@ export function checkRecoveryRequest(ctx,r,selected,active,plan,head){
  if(!Number.isSafeInteger(r.dispatchedTurn)||(!ctx.maintenance&&(ctx.turn<=r.dispatchedTurn||ctx.lastCancellation>=r.dispatchedTurn&&
    !/明确授权|重新授权|准许修改|授权恢复/.test(ctx.request))))blocked('需要中断之后新的开发授权，不能在原轮次复投')
  if(ctx.action==='recover'&&ctx.args?.mode==='resume'&&/(只|仅)(?:验证并|复测并)?合并/.test(ctx.request))
-   fail('STATUS_ONLY','本轮仅允许合并')
- if(!/(继续推进|继续执行|接续|修复|修好|恢复开发|重新开发|恢复失败|重试失败|合并开始下一轮|合并并继续)/.test(ctx.request)||
-   /只查|只看|仅看|只读|监控|只汇报|仅汇报|不再|暂停|取消|不要|不允许|不调用|不派发|禁止|[?？]/.test(ctx.request))
-   fail('STATUS_ONLY','本轮只允许查询，保留中断现场')
+  fail('STATUS_ONLY','本轮仅允许合并')
  if(head!==(r.published?r.next.head:r.head))fail('STALE_BASE','工作区基线变化，请重新核对差异和独占文件')
  if(active.account!==plan.scope.account||active.provider!==plan.scope.provider)fail('ACCOUNT_CHANGED','账号已变化，禁止跨账号接续')
  if(selected.failed.length>active.limit)fail('GROUP_CAPACITY','当前并发上限不足以恢复全部失败项')

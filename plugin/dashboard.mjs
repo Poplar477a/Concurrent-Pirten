@@ -14,44 +14,14 @@ import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {createHash} from 'node:crypto'
 import {compile,reviewSuffix,status,history,wave,project,leases,outcomeFor} from './core.mjs'
+import {listEmergency,inspectEmergency,runEmergency,collectEmergency,statusEmergency,publicRecord,listRecords} from './emergency.mjs'
 
-const root=join(homedir(),'.dsh/state/pirten')
-const external=process.argv[1]===import.meta.filename&&process.argv[2]==='--remedy'
-const port=external?18734:18732
-const host='127.0.0.1:'+port
+const defaultRoot=join(homedir(),'.dsh/state/pirten')
 const version=JSON.parse(fs.readFileSync(new URL('./package.json',import.meta.url))).version
-const cache=new Map()
-function memo(key,ttl,get){
- const old=cache.get(key)
- if(old&&old.until>Date.now())return old.promise
- const entry={until:Infinity}
- entry.promise=get().then(value=>{
-   entry.until=Date.now()+ttl
-   return {...value,measured:Date.now()}
- }).catch(error=>{cache.delete(key);throw error})
- cache.set(key,entry)
- return entry.promise
-}
-function list(){
- if(!fs.existsSync(root))return []
- const running=leases()
- const active=fs.existsSync(join(root,'active'))?fs.readFileSync(join(root,'active'),'utf8').trim():''
- return fs.readdirSync(root).filter(id=>/^[a-f0-9]{64}$/.test(id)).flatMap(id=>{
-   try{
-     const dir=join(root,id),plan=join(dir,'plan.json'),out=join(dir,'outcome.json')
-     const {w,key,head,version,account,series,layout}=JSON.parse(fs.readFileSync(plan,'utf8'))
-     if(!(version===2?project.safeParse(w.project).success&&Array.isArray(w.tasks)&&w.tasks.every(t=>/^[a-z][a-z0-9_-]{0,31}$/.test(t.slot)):wave.safeParse(w).success)||key!=='p'+id.slice(0,15)||!/^[a-f0-9]{40,64}$/.test(head))return []
-      const outcome=outcomeFor(dir),state=outcome.status
-      const progress=series&&[series.batch,series.previous,series.remaining].every(n=>Number.isInteger(n)&&n>=0&&n<=32)&&series.batch>0&&
-        series.previous+w.tasks.length+series.remaining<=32?{batch:series.batch,previous:series.previous,remaining:series.remaining,fixed:!!series.fixed}:undefined
-      const grouping=layout&&Number.isInteger(layout.size)&&layout.size>=1&&layout.size<=32&&
-        layout.slots===w.tasks.length&&layout.groups===Math.ceil(w.tasks.length/layout.size)?
-        {size:layout.size,groups:layout.groups,slots:layout.slots}:undefined
-      return [{id,account,revision:head.slice(0,12),progress,layout:grouping,legacy:version!==2,project:w.project,slots:w.tasks.map(t=>t.slot),state,pause:outcome.pause,peaks:outcome.peaks,started:outcome.started,active:state==='pending'||id===active||running.includes(id),start:fs.statSync(plan).mtimeMs}]
-   }catch{return []}
- }).sort((a,b)=>Number(b.active)-Number(a.active)||b.start-a.start)
-}
-export function groups(base=root){
+const POST_PATHS=['/limit','/account-import','/account-switch','/transport-release','/operator-pause','/remedy','/emergency']
+const EXTERNAL_POST=['/remedy','/operator-pause','/emergency']
+
+export function groups(base=defaultRoot){
  const dir=join(base,'native')
  if(!fs.existsSync(dir))return []
  const all=[]
@@ -69,73 +39,116 @@ export function groups(base=root){
  }
  return all
 }
-async function taskList(batch){
- const file=join(root,batch.id,'plan.json')
- const plan=batch.legacy?JSON.parse(fs.readFileSync(file,'utf8')):await loadPlan(batch.id)
- return plan.w.tasks.map(t=>({slot:t.slot,task:safeText(t.task),acceptance:safeText(t.acceptance),files:t.owned_files.map(safeText)}))
-}
-async function data(path){
- const remedy=path.match(/^\/remedy\/([a-f0-9]{64})$/)
- if(remedy)return externalRecovery(remedy[1])
- const old=path.match(/^\/past\/([a-f0-9]{64})$/)
- if(old)return {text:await historicPrompt(old[1]),kind:'历史首条用户指令'}
- const request=path.match(/^\/instruction\/([a-f0-9]{64})\/([a-z][a-z0-9_-]{0,31})$/)
- if(request){
-   const [,id,slot]=request,b=list().find(x=>x.id===id)
-   if(!b||!b.slots.includes(slot))return null
-   const file=join(root,id,slot+'.final')
-   const metrics=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')).metrics:null
-   const started=b.legacy||fs.existsSync(join(root,id,slot+'.live'))
-   if(started&&!metrics?.notStarted){
-     if(metrics?.released){
-       const prepared=join(root,id,slot+'.prepared')
-       const receipt=fs.existsSync(prepared)?JSON.parse(fs.readFileSync(prepared,'utf8')):{}
-       const plan=await loadPlan(id),t=compile(plan.w).find(t=>t.slot===slot)
-       const prompt=t.prompt+(plan.scope?.mode==='review'?reviewSuffix:'')
-       if(receipt.promptHash===createHash('sha256').update(prompt).digest('hex'))
-         return {text:safeText(prompt),kind:'已核对原派发指令 · 已释放容器'}
-       return {text:safeText(t.handoff),kind:'历史任务书 · 无法核对当时的规则版本'}
-     }
-     const text=await sentPrompt(b,slot).catch(()=>null)
-     if(text)return {text,kind:metrics?.interrupted?'已下发至容器 · 运行中断':'已下发至容器'}
-   }
-   const t=(await taskList(b)).find(t=>t.slot===slot)
-   return {text:[t.task,'独占范围：'+t.files.join(', '),'验收：'+t.acceptance].join('\n\n'),kind:started&&!metrics?.notStarted?'任务书 · 下发原文不可用':'计划指令 · 未下发'}
+export function createDashboard({state=defaultRoot,external=false,port=external?18734:18732,listen=true}={}){
+ const cache=new Map()
+ function memo(key,ttl,get){
+  const old=cache.get(key)
+  if(old&&old.until>Date.now())return old.promise
+  const entry={until:Infinity}
+  entry.promise=get().then(value=>{
+    entry.until=Date.now()+ttl
+    return {...value,measured:Date.now()}
+  }).catch(error=>{cache.delete(key);throw error})
+  cache.set(key,entry)
+  return entry.promise
  }
-
- if(path==='/workspaces')return memo('catalog',9000,async()=>({projects:await catalog()}))
- if(path==='/batches')return {version,operatorUntil:operatorPause(root,policy().account),transport:transportState(root,policy()),bindings:bindingStats(join(root,'native')),groups:groups(),preparations:sourceActivity(),batches:list(),...profiles(),...policy(),levels,occupied:seats().length}
- if(path==='/recent')return memo('recent',45000,async()=>({recent:await history()}))
- const batch=list().find(x=>path==='/batch/'+x.id)
- if(!batch)return null
- return memo(batch.id+batch.state,batch.state==='pending'?650:30000,async()=>{
-   const [r,plan]=await Promise.all([status(batch.id),memo('plan:'+batch.id,600000,async()=>({tasks:await taskList(batch)})).catch(()=>({tasks:[]}))])
+ function list(){
+  if(!fs.existsSync(state))return []
+  const running=leases()
+  const active=fs.existsSync(join(state,'active'))?fs.readFileSync(join(state,'active'),'utf8').trim():''
+  return fs.readdirSync(state).filter(id=>/^[a-f0-9]{64}$/.test(id)).flatMap(id=>{
+    try{
+      const dir=join(state,id),plan=join(dir,'plan.json')
+      const {w,key,head,version,account,series,layout}=JSON.parse(fs.readFileSync(plan,'utf8'))
+      if(!(version===2?project.safeParse(w.project).success&&Array.isArray(w.tasks)&&w.tasks.every(t=>/^[a-z][a-z0-9_-]{0,31}$/.test(t.slot)):wave.safeParse(w).success)||key!=='p'+id.slice(0,15)||!/^[a-f0-9]{40,64}$/.test(head))return []
+      const outcome=outcomeFor(dir),stateName=outcome.status
+      const progress=series&&[series.batch,series.previous,series.remaining].every(n=>Number.isInteger(n)&&n>=0&&n<=32)&&series.batch>0&&
+        series.previous+w.tasks.length+series.remaining<=32?{batch:series.batch,previous:series.previous,remaining:series.remaining,fixed:!!series.fixed}:undefined
+      const grouping=layout&&Number.isInteger(layout.size)&&layout.size>=1&&layout.size<=32&&
+        layout.slots===w.tasks.length&&layout.groups===Math.ceil(w.tasks.length/layout.size)?
+        {size:layout.size,groups:layout.groups,slots:layout.slots}:undefined
+      return [{id,account,revision:head.slice(0,12),progress,layout:grouping,legacy:version!==2,project:w.project,slots:w.tasks.map(t=>t.slot),state:stateName,pause:outcome.pause,peaks:outcome.peaks,started:outcome.started,active:stateName==='pending'||id===active||running.includes(id),start:fs.statSync(plan).mtimeMs}]
+    }catch{return []}
+  }).sort((a,b)=>Number(b.active)-Number(a.active)||b.start-a.start)
+ }
+ async function taskList(batch){
+  const file=join(state,batch.id,'plan.json')
+  const plan=batch.legacy?JSON.parse(fs.readFileSync(file,'utf8')):await loadPlan(batch.id)
+  return plan.w.tasks.map(t=>({slot:t.slot,task:safeText(t.task),acceptance:safeText(t.acceptance),files:t.owned_files.map(safeText)}))
+ }
+ async function data(path){
+  const remedy=path.match(/^\/remedy\/([a-f0-9]{64})$/)
+  if(remedy)return externalRecovery(remedy[1])
+  const old=path.match(/^\/past\/([a-f0-9]{64})$/)
+  if(old)return {text:await historicPrompt(old[1]),kind:'历史首条用户指令'}
+  const request=path.match(/^\/instruction\/([a-f0-9]{64})\/([a-z][a-z0-9_-]{0,31})$/)
+  if(request){
+    const [,id,slot]=request,b=list().find(x=>x.id===id)
+    if(!b||!b.slots.includes(slot))return null
+    const file=join(state,id,slot+'.final')
+    const metrics=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')).metrics:null
+    const started=b.legacy||fs.existsSync(join(state,id,slot+'.live'))
+    if(started&&!metrics?.notStarted){
+      if(metrics?.released){
+        const prepared=join(state,id,slot+'.prepared')
+        const receipt=fs.existsSync(prepared)?JSON.parse(fs.readFileSync(prepared,'utf8')):{}
+        const plan=await loadPlan(id),t=compile(plan.w).find(t=>t.slot===slot)
+        const prompt=t.prompt+(plan.scope?.mode==='review'?reviewSuffix:'')
+        if(receipt.promptHash===createHash('sha256').update(prompt).digest('hex'))
+          return {text:safeText(prompt),kind:'已核对原派发指令 · 已释放容器'}
+        return {text:safeText(t.handoff),kind:'历史任务书 · 无法核对当时的规则版本'}
+      }
+      const text=await sentPrompt(b,slot).catch(()=>null)
+      if(text)return {text,kind:metrics?.interrupted?'已下发至容器 · 运行中断':'已下发至容器'}
+    }
+    const t=(await taskList(b)).find(t=>t.slot===slot)
+    return {text:[t.task,'独占范围：'+t.files.join(', '),'验收：'+t.acceptance].join('\n\n'),kind:started&&!metrics?.notStarted?'任务书 · 下发原文不可用':'计划指令 · 未下发'}
+  }
+  if(path==='/workspaces')return memo('catalog',9000,async()=>({projects:await catalog()}))
+  if(path==='/emergency'){
+    const listResult=listEmergency({state}),runs=statusEmergency({state})
+    return {ok:true,count:listResult.count,items:listResult.items,runs:runs.runs,policy:runs.policy,occupied:runs.occupied}
+  }
+  if(path==='/batches')return memo('batches',1500,async()=>({version,operatorUntil:operatorPause(state,policy(state).account),transport:transportState(state,policy(state)),bindings:bindingStats(join(state,'native')),groups:groups(state),preparations:sourceActivity(),batches:list(),...profiles(state),...policy(state),levels,occupied:seats(state).length}))
+  if(path==='/recent')return memo('recent',45000,async()=>({recent:await history()}))
+  const batch=list().find(x=>path==='/batch/'+x.id)
+  if(!batch)return null
+  return memo(batch.id+batch.state,batch.state==='pending'?650:30000,async()=>{
+    const [r,plan]=await Promise.all([status(batch.id),memo('plan:'+batch.id,600000,async()=>({tasks:await taskList(batch)})).catch(()=>({tasks:[]}))])
     const rows=batch.slots.map(slot=>{
-     const {exit,seconds}=r.results?.find(x=>x.slot===slot)||{}
-     const loc=r.workspaces?.find(x=>x.slot===slot)
-     const {note,providerDetail,...telemetry}=r.slots?.[slot]||{}
-     return {slot,exit,seconds,summary:plan.tasks.find(t=>t.slot===slot)?.task?.slice(0,115),container:loc?.name,dir:loc?.dir,base:r.head,legacy:r.legacy,expected:loc?.branch,...telemetry}
-   })
+      const {exit,seconds}=r.results?.find(x=>x.slot===slot)||{}
+      const loc=r.workspaces?.find(x=>x.slot===slot)
+      const {note,providerDetail,...telemetry}=r.slots?.[slot]||{}
+      return {slot,exit,seconds,summary:plan.tasks.find(t=>t.slot===slot)?.task?.slice(0,115),container:loc?.name,dir:loc?.dir,base:r.head,legacy:r.legacy,expected:loc?.branch,...telemetry}
+    })
     return {telemetry:r.telemetry,pause:r.pause,peaks:r.peaks,started:r.started,rows,classification:classifySlots(rows)}
- })
-}
-const clients=new Set()
-let sampling=false
-async function publish(){
- if(!clients.size||sampling)return
- sampling=true
- try{
-   const snapshot=await data('/batches')
-   const active=snapshot.batches.filter(b=>b.active&&b.state==='pending')
-   const states=await Promise.all(active.map(b=>data('/batch/'+b.id)))
-   const rows=states.flatMap(r=>r.rows)
+  })
+ }
+ async function collectEmergencies(){
+  try{
+   for(const record of listRecords(state)){
+    if(record.phase!=='launched')continue
+    await collectEmergency(record.runId,{state})
+   }
+  }catch{}
+ }
+ const clients=new Set()
+ let sampling=false
+ let host='127.0.0.1:'+port
+ async function publish(){
+  if(!clients.size||sampling)return
+  sampling=true
+  try{
+    const snapshot=await data('/batches')
+    const active=snapshot.batches.filter(b=>b.active&&b.state==='pending')
+    const states=await Promise.all(active.map(b=>data('/batch/'+b.id)))
+    const rows=states.flatMap(r=>r.rows)
     const running=states.some(s=>s.telemetry)?null:rows.filter(r=>(r.executorRunning||r.running)&&!r.sealed).length
-   const frame=JSON.stringify({...snapshot,running,queued:rows.filter(r=>r.queued).length,at:Date.now()})
-   for(const res of clients)if(!res.writableNeedDrain)res.write('data: '+frame+'\n\n')
- }catch{for(const res of clients)res.write('event: unavailable\ndata: {}\n\n')}
- finally{sampling=false}
-}
-export function dashboard(){
+    const frame=JSON.stringify({...snapshot,running,queued:rows.filter(r=>r.queued).length,at:Date.now()})
+    for(const res of clients)if(!res.writableNeedDrain)res.write('data: '+frame+'\n\n')
+  }catch{for(const res of clients)res.write('event: unavailable\ndata: {}\n\n')}
+  finally{sampling=false}
+ }
  const web=http.createServer(async(req,res)=>{
    res.setHeader('Cache-Control','no-store')
    res.setHeader('X-Content-Type-Options','nosniff')
@@ -145,61 +158,101 @@ export function dashboard(){
    if(req.headers.host!==host||
       (req.headers.origin&&req.headers.origin!=='http://'+host))return end(403)
    try{
-     if(external&&req.method==='POST'&&!['/remedy','/operator-pause'].includes(req.url))return end(403)
-     if(req.method==='POST'&&['/limit','/account-import','/account-switch','/transport-release','/operator-pause','/remedy'].includes(req.url)){
-       const max=req.url==='/account-import'?262144:req.url==='/remedy'?512:256
-       if(req.headers.origin!=='http://'+host||req.headers['x-pirten-view']!=='1'||
-          req.headers['content-type']!=='application/json'||!(Number(req.headers['content-length'])<=max))return end(403)
-       req.setEncoding('utf8')
-       let body=''
-       for await(const chunk of req){body+=chunk;if(body.length>max)return end(413)}
-       let next
-       try{
-         const input=JSON.parse(body)
-         if(req.url==='/operator-pause'){
-           const p=policy()
-           if(input.rev!==p.rev||input.account!==p.account||typeof input.paused!=='boolean')return end(409,'{}')
-           next={ok:true,operatorUntil:setOperatorPause(root,p.account,input.until,input.paused)}
-         }else if(req.url==='/remedy'){
-           if(!/^[a-f0-9]{64}$/.test(input.batch)||!input.receipt||!input.validUntil||!input.intent)return end(400)
-           const result=await externalRecovery(input.batch,input)
-           next={ok:result.ok,code:result.error?.code,dispatched:!!result.dispatched,jobs:result.jobs}
-         }else if(req.url==='/transport-release'){
-           const p=policy()
-           if(input.rev!==p.rev||seats().length)return end(409,'{}')
-           next=acknowledge(root,p,input.revision)
-         }else next=req.url==='/limit'?updateLimit(input):req.url==='/account-switch'?switchAccount(input):await importProfile(input)
-       }catch{return end(400)}
-       res.setHeader('Content-Type','application/json')
-       if(!next)return end(409,'{}')
-       void publish()
-       return end(200,JSON.stringify(next))
-     }
-     if(req.method!=='GET')return end(403)
-     if(req.url==='/events'){
-       if(req.headers['sec-fetch-site']!=='same-origin'||clients.size>=12)return end(403)
-       res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Connection':'keep-alive'})
-       res.write('retry: 2500\n\n')
-       clients.add(res)
-       res.once('close',()=>clients.delete(res))
-       void publish()
-       return
-     }
-     if(req.url==='/'||req.url==='/view.js'){
-       const js=req.url!=='/'
-       res.setHeader('Content-Type',js?'text/javascript; charset=utf-8':'text/html; charset=utf-8')
-       return end(200,fs.readFileSync(new URL(js?'./view.js':'./dashboard.html',import.meta.url)))
-     }
-     if(req.headers['x-pirten-view']!=='1')return end(403)
-     res.setHeader('Content-Type','application/json')
-     const payload=await data(req.url)
-     return payload?end(200,JSON.stringify(payload)):end(404)
+    if(external&&req.method==='POST'&&!EXTERNAL_POST.includes(req.url))return end(403)
+    if(req.method==='POST'&&POST_PATHS.includes(req.url)){
+      const max=req.url==='/account-import'?262144:req.url==='/emergency'?65536:req.url==='/remedy'?512:256
+      if(req.headers.origin!=='http://'+host||req.headers['x-pirten-view']!=='1'||
+         req.headers['content-type']!=='application/json')return end(403)
+      if(req.headers['content-length']!==undefined&&!(Number(req.headers['content-length'])<=max))return end(413)
+      req.setEncoding('utf8')
+      const chunks=[]
+      let bytes=0
+      for await(const chunk of req){
+        bytes+=Buffer.byteLength(chunk)
+        if(bytes>max)return end(413)
+        chunks.push(chunk)
+      }
+      const body=chunks.join('')
+      let next
+      try{
+        const input=JSON.parse(body)
+        if(req.url==='/operator-pause'){
+          const p=policy(state)
+          if(input.rev!==p.rev||input.account!==p.account||typeof input.paused!=='boolean')return end(409,'{}')
+          next={ok:true,operatorUntil:setOperatorPause(state,p.account,input.until??0,input.paused)}
+        }else if(req.url==='/remedy'){
+          if(!/^[a-f0-9]{64}$/.test(input.batch)||!input.receipt||!input.validUntil||!input.intent)return end(400)
+          const result=await externalRecovery(input.batch,input)
+          next={ok:result.ok,code:result.error?.code,dispatched:!!result.dispatched,jobs:result.jobs}
+        }else if(req.url==='/emergency'){
+          const action=input?.action||'run'
+          try{
+            if(action==='inspect'){
+              if(typeof input.batch!=='string'||typeof input.slot!=='string')return end(400)
+              next=await inspectEmergency(input.batch,input.slot,{state})
+            }else if(action==='run'){
+              if(typeof input.batch!=='string'||typeof input.slot!=='string')return end(400)
+              const prompt=typeof input.prompt==='string'&&input.prompt.trim()?input.prompt:undefined
+              next=await runEmergency({batch:input.batch,slot:input.slot,prompt,state})
+            }else if(action==='collect'){
+              if(typeof input.runId!=='string'||!/^[a-f0-9]{32}$/.test(input.runId))return end(400)
+              next={ok:true,action:'emergency-status',...publicRecord(await collectEmergency(input.runId,{state}))}
+            }else if(action==='list'){
+              const listResult=listEmergency({state}),runs=statusEmergency({state})
+              next={ok:true,count:listResult.count,items:listResult.items,runs:runs.runs,policy:runs.policy,occupied:runs.occupied}
+            }else return end(400)
+          }catch(error){
+            next={ok:false,code:error.code||'EMERGENCY_FAILED',message:String(error.message||'').slice(0,300)}
+          }
+        }else if(req.url==='/transport-release'){
+          const p=policy(state)
+          if(input.rev!==p.rev||seats(state).length)return end(409,'{}')
+          next=acknowledge(state,p,input.revision)
+        }else next=req.url==='/limit'?updateLimit(input,state):req.url==='/account-switch'?switchAccount(input,state):await importProfile(input)
+      }catch{return end(400)}
+      res.setHeader('Content-Type','application/json')
+      if(!next)return end(409,'{}')
+      cache.delete('batches')
+      void publish()
+      return end(200,JSON.stringify(next))
+    }
+    if(req.method!=='GET')return end(403)
+    if(req.url==='/events'){
+      if(req.headers['sec-fetch-site']!=='same-origin'||clients.size>=12)return end(403)
+      res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Connection':'keep-alive'})
+      res.write('retry: 2500\n\n')
+      clients.add(res)
+      res.once('close',()=>clients.delete(res))
+      void publish()
+      return
+    }
+    if(req.url==='/'||req.url==='/view.js'){
+      const js=req.url!=='/'
+      res.setHeader('Content-Type',js?'text/javascript; charset=utf-8':'text/html; charset=utf-8')
+      return end(200,fs.readFileSync(new URL(js?'./view.js':'./dashboard.html',import.meta.url)))
+    }
+    if(req.headers['x-pirten-view']!=='1')return end(403)
+    res.setHeader('Content-Type','application/json')
+    const payload=await data(req.url)
+    return payload?end(200,JSON.stringify(payload)):end(404)
    }catch{return end(503)}
  })
  web.on('error',e=>{if(e.code!=='EADDRINUSE')console.error('Pirten dashboard unavailable')})
+ web.headersTimeout=15000
+ web.requestTimeout=30000
+ web.keepAliveTimeout=5000
+ web.once('listening',()=>{
+   const address=web.address()
+   if(address&&typeof address==='object')host='127.0.0.1:'+address.port
+ })
  const tick=setInterval(publish,1000);tick.unref()
- web.once('close',()=>clearInterval(tick))
- web.listen(port,'127.0.0.1')
+ const rescueTick=setInterval(collectEmergencies,5000);rescueTick.unref()
+ web.once('close',()=>{clearInterval(tick);clearInterval(rescueTick)})
+ if(listen)web.listen(port,'127.0.0.1')
  return web
 }
-if(process.argv[1]&&import.meta.filename===process.argv[1])dashboard()
+export function dashboard(options={}){return createDashboard(options)}
+if(process.argv[1]&&import.meta.filename===process.argv[1]){
+ const external=process.argv[2]==='--remedy'
+ createDashboard({external,port:external?18734:18732})
+}

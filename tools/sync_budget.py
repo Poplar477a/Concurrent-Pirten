@@ -24,4 +24,9 @@ if __name__=='__main__':
 for file,body in [(root/'runtime/check_calls.py',report),(target/'check_calls.py',report),(target/'budget.py',worker)]:
     if sys.argv[1:]==['--write']:file.write_bytes(body.encode())
     if file.read_bytes()!=body.encode():raise SystemExit('stale budget copy: '+str(file))
+shared=[(root/'plugin/public_source.py',root/'codex/plugins/pirten/scripts/public_source.py')]
+for src,dst in shared:
+    if sys.argv[1:]==['--write']:dst.write_bytes(src.read_bytes())
+    if src.read_bytes()!=dst.read_bytes():raise SystemExit('stale shared copy: '+str(dst))
 print('budget copies verified')
+print('shared copies verified')

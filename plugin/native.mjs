@@ -89,7 +89,7 @@ export function contextOf(ctx,exec,action=exec.name?.replace(/^pirten_/,'')){
 const dir=join(homedir(),'.dsh/plugins/dsh-pirten-native')
 function run(input){
  return new Promise((resolve,reject)=>{
-  const child=spawn('C:\\Program Files\\nodejs\\node.exe',[join(dir,'coordinator.mjs')],{windowsHide:true,stdio:['pipe','pipe','ignore'],timeout:220000})
+  const child=spawn(process.execPath,[join(dir,'coordinator.mjs')],{windowsHide:true,stdio:['pipe','pipe','ignore'],timeout:220000})
   let out=''
   child.stdout.setEncoding('utf8')
   child.stdout.on('data',s=>out+=s)
@@ -202,8 +202,16 @@ export function bindAgents(ctx,rules,root,clock=globalThis){
 export function apply(ctx,config={}){
  if(!config.scoped){
  bindAgents(ctx,readFileSync(join(dir,'dispatch-rules.md'),'utf8'))
- const service=spawn('C:\\Program Files\\nodejs\\node.exe',[join(dir,'dashboard.mjs')],{windowsHide:true,stdio:'ignore'})
- service.on('error',()=>{})
+ const logFile=join(dir,'dashboard.log')
+ let diagnostic=''
+ const service=spawn(process.execPath,[join(dir,'dashboard.mjs')],{windowsHide:true,stdio:['ignore','ignore','pipe']})
+ const record=(code,signal)=>{
+  if(service.exitCode===0&&!signal&&!diagnostic)return
+  try{writeFileSync(logFile,JSON.stringify({at:Date.now(),pid:service.pid??null,code:code??null,signal:signal??null,stderr:diagnostic.slice(-1500)}))}catch{}
+ }
+ service.stderr?.on('data',chunk=>{if(diagnostic.length<4000)diagnostic+=chunk.toString('utf8')})
+ service.on('error',error=>record(error.code||'DASHBOARD_SPAWN_FAILED'))
+ service.on('exit',(code,signal)=>record(code,signal))
  ctx.effect(()=>()=>{if(service.exitCode===null&&!service.killed)service.kill()},'pirten: dashboard')
   writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.9.5',pid:process.pid,at:Date.now()}))
   return

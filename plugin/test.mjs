@@ -498,6 +498,21 @@ test('independent stream events persist across batches, release is scoped and st
  assert.equal(record(other,4,62002).paused,false)
  assert.equal(record(other,5,62003).paused,true)
 })
+test('secret findings keep a finished slot in review and skip archive',async()=>{
+ const p=planFor(1)
+ const f=harness(p)
+ const base=f.io.measure
+ f.io.measure=async(...args)=>({...await base(...args),secretFindings:['provider_token'],patchSha256:'f'.repeat(64)})
+ f.releaseExecutions()
+ const out=await work(p.id,f.io)
+ assert.equal(out.status,'needs_review')
+ const m=JSON.parse(fs.readFileSync(join(f.dir,'slot00.final'))).metrics
+ assert.equal(m.gitAudit,'review')
+ assert(m.flags.includes('secret_found'))
+ assert.equal(m.error.code,'CONTENT_REVIEW')
+ assert.equal(m.archived,undefined)
+ assert.equal(m.sealed,true)
+})
 test('concurrent worker processes count each batch and slot only once',async()=>{
  const p=planFor(1),{root}=harness(p)
  const script="import {recordFailure} from "+JSON.stringify(new URL('./transport.mjs',import.meta.url).href)+

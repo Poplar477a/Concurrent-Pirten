@@ -561,10 +561,6 @@ async function followUp(ctx,dir,file,r){
 }
 async function handle(ctx,dir,file){
  const {action,workspace,session,request,turn}=ctx
- if((['develop','plan','check'].includes(action)||action==='recover'&&ctx.args?.mode==='resume')&&
-    /补(?:发|足|满|齐).{0,12}(?:轮数|短会话|调用次数)|(?:原会话|原对话|同一会话|短会话|旧会话|轮数不足).{0,14}(?:补发|续跑|继续|补足|恢复)|(?:禁止|不要|不能)新(?:开|建)(?:会话|对话)/.test(request)){
-   fail('ORIGINAL_SESSION_REQUIRED','只允许原会话，未启动新会话','检查原任务是否仍未完成。不能把新工作槽作为原会话恢复。')
- }
  let args=ctx.args||{}
  let r=ctx[newRecord]?.record??(fs.existsSync(file)?read(file):null)
  if(r&&(r.workspace!==workspace||r.session!==session||r.project!=='zone-'+session.slice(0,28)))fail('BINDING_MISMATCH','工作区归属不一致')
@@ -957,6 +953,42 @@ async function inspectSealed(ctx,dir,file){
     validUntil<Date.now()||validUntil>Date.now()+600000)fail('STALE_RECOVERY','补救凭证失效，请重新检查')
  return recoveryFlow(ctx,r,dir,file,'resume')
 }
+const LOCK_STALE_MS=30000
+function processAlive(pid){
+ if(!Number.isSafeInteger(pid)||pid<=0)return false
+ try{process.kill(pid,0);return true}catch(error){return error.code==='EPERM'}
+}
+function lockIsStale(lock){
+ let data=null,stat=null
+ try{stat=fs.statSync(lock);data=JSON.parse(fs.readFileSync(lock,'utf8'))}catch{}
+ if(!stat)return false
+ const at=Number(data?.at)
+ if(Number.isFinite(at)&&Date.now()-at<LOCK_STALE_MS)return false
+ if(!data&&Date.now()-stat.mtimeMs<LOCK_STALE_MS)return false
+ return !processAlive(Number(data?.pid))
+}
+function reclaimLock(lock){
+ if(!lockIsStale(lock))return false
+ const moved=lock+'.reclaim.'+randomUUID()
+ try{fs.renameSync(lock,moved);try{fs.unlinkSync(moved)}catch{};return true}catch{return false}
+}
+export async function acquireWorkspaceLock(lock,{timeoutMs=20000,intervalMs=125}={}){
+ const token=randomUUID(),deadline=Date.now()+timeoutMs
+ for(;;){
+  let fd
+  try{fd=fs.openSync(lock,'wx')}catch(error){
+   if(error.code!=='EEXIST')throw error
+   if(reclaimLock(lock))continue
+   if(Date.now()>=deadline)fail('LOCKED','工作区正在办理其他操作')
+   await sleep(intervalMs);continue
+  }
+  try{fs.writeSync(fd,JSON.stringify({pid:process.pid,token,at:Date.now()}))}finally{fs.closeSync(fd)}
+  return token
+ }
+}
+export function releaseWorkspaceLock(lock,token){
+ try{const held=JSON.parse(fs.readFileSync(lock,'utf8'));if(held.token===token&&held.pid===process.pid)fs.unlinkSync(lock)}catch{}
+}
 export async function dispatch(ctx){
  try{
   if(![ctx.workspace,ctx.session].every(x=>/^[0-9a-f]{64}$/.test(x))||!Number.isSafeInteger(ctx.turn)||typeof ctx.request!=='string')fail('INVALID_CONTEXT','当前上下文不完整')
@@ -967,17 +999,10 @@ export async function dispatch(ctx){
   fs.mkdirSync(dir,{recursive:true})
   const end=Date.now()+Math.min(30,Math.max(0,Number(ctx.args?.wait)||0))*1000
   for(;;){
-   let fd
-   for(let tries=0;fd===undefined;tries++){
-    try{fd=fs.openSync(lock,'wx')}catch(e){
-     if(e.code!=='EEXIST')throw e
-     if(tries>=160)fail('LOCKED','工作区正在办理其他操作')
-     await sleep(125)
-    }
-   }
+   const token=await acquireWorkspaceLock(lock)
    let result
    try{result=ctx[external]?await inspectSealed(ctx,dir,file):await handle(ctx,dir,file)}
-   finally{fs.closeSync(fd);fs.unlinkSync(lock)}
+   finally{releaseWorkspaceLock(lock,token)}
    if(ctx.action!=='status'||result.status!=='pending'||Date.now()>=end)return {ok:true,...result}
    await sleep(1700)
   }

@@ -1,5 +1,15 @@
 # DSH Pirten 原生插件 · 2.9.5
 
+## 封存会话紧急修复（新增入口）
+
+面向已封存但未完成或审计未通过的槽位，在**原封存容器内用 `codex exec resume` 向同一会话追加续问**，不新建会话、不改写 `task*.final` 等封存记录。入口在面板「封存会话紧急修复」区域，也可用独立命令行或独立面板（`--remedy` 已开放 `GET/POST /emergency`）：
+
+- `node plugin/emergency.mjs list [--batch 前缀] [--all]`：列出状态记录中封存且有问题的槽位；默认只列容器仍保留、可原地修复的项，`--all` 包含已释放容器。
+- `node plugin/emergency.mjs inspect 批次前缀 槽位`：短暂启动容器核对归属、单会话文件、会话 ID/工作目录/调用数、Git 基线与独占范围，再停回封存状态；不改工作树。
+- `node plugin/emergency.mjs run 批次前缀 槽位 [--prompt-file 文件] [--no-wait]`：在同会话内启动续跑并在前台等待结束（`--no-wait` 只启动，之后用 `status [runId] [--wait]` 收尾）；省略续问时按任务书、独占清单和封存问题生成默认续问。面板启动的修复由面板进程每 5 秒轮询收尾，不创建常驻后台子进程。
+- 安全约束：仅接受带 `pirten.workspace.v2` 归属标签、名称/镜像/挂载/安全参数一致且 `prepared.cid` 匹配的已停止容器；要求单会话文件、`session_meta` 与工作槽一致、会话调用数不低于封存记录；任何偏离独占清单的已提交或未提交改动都会被拒绝。续跑完成后记录调用数、峰值、退出码、新增提交、未提交文件、越界文件、会话保留与 HANDOFF 变化，随后自动 `docker stop` 恢复封存。凭据只在内存中由 `emergency-run.ps1` 解密并经进程环境注入容器，不写入磁盘或记录。
+- 并发：紧急修复与普通槽位共用 `limits.json` 当前账户上限（`developer` 为 2）。占用 = 活跃槽位 + 未结束紧急修复记录；达到上限返回 `EMERGENCY_BUSY`，第三个并发请求不会启动容器。记录保存在 `~/.dsh/state/pirten/emergency/<runId>.json`。
+
 ## 2.9.5 原会话保护
 
 面板可暂停当前账户 24 小时，允许手动解除。此操作使用本机账户级等待机制，旧宿主可能显示为限流等待。不会修改服务器端的判卷、额度和并发。解除仅移除本机手动暂停，不解除限流或断流保护，不主动派发。新建会话可能影响原记录结算。已启动的原槽不足 18 次调用或计数未知时，恢复入口禁止另开工作槽，保留只读检查。已接手、已交付项目不可重复投递。下文所有历史接手操作均指新会话，不补原会话轮次。
@@ -85,10 +95,20 @@
 ```powershell
 python -B tools/verify.py --prepare
 Set-Location plugin
-npm test
+npm run check
 ```
 
-第一步校验发布快照并离线还原随附的 zod 3.25.76，不覆盖内容不一致的本地文件。`npm test` 由 package.json 明确列出测试，不请求模型。`smoke.mjs` 等单独脚本可能发起真实请求，请勿批量执行所有脚本。
+第一步校验发布快照并离线还原随附的 zod 3.25.76，不覆盖内容不一致的本地文件；修改受管文件后用 `python -B tools/verify.py --write` 重算 `audit/main.tsv` 摘要再校验。`npm run check` 先对入口做 `node --check` 语法门禁再运行 `npm test`；`npm test` 由 package.json 明确列出测试，不请求模型。`smoke.mjs` 等单独脚本可能发起真实请求，请勿批量执行所有脚本。
+
+### 运行环境与已知边界
+
+- 需要 Node.js **>= 22.5**（`transport.mjs` 使用内置 `node:sqlite`；Node 22.x 会打印一次 `ExperimentalWarning`，不是故障）。`package.json` 的 `engines` 与 `install.ps1` 的版本检查会拦截更低版本；`native.mjs` 使用当前 Node 的 `process.execPath` 启动 coordinator/dashboard，不再依赖固定安装盘符。
+- `native.mjs` 启动的 dashboard 会把启动错误或非零退出写入插件目录 `dashboard.log`（含最近 1500 字 stderr），便于排查面板不可用。
+- 断流保护记录在 `~/.dsh/state/pirten/transport.sqlite`（写入路径启用 WAL，读取路径只读且不建表）；闩锁需人工核对服务与账号后在面板解除，不会自动重投旧请求。策略文件损坏时面板显示 `TRANSPORT_POLICY_INVALID` 并保持 fail-closed。
+- 封存会话紧急修复与普通槽位共享账户并发上限；它不会修改 `task*.final` 等封存记录，结果记录在 `state/pirten/emergency/`。原会话过短时自动补救仍禁止转为新会话。
+- 归档/合并前会在容器内扫描提交差异与未提交改动的高置信度敏感内容（私钥、平台 token、JWT、凭据赋值、Authorization 字面量、签名 URL）；只把规则码与 `patchSha256` 写入指标，不回显命中文本。命中时槽位 `gitAudit=review`、`flags` 含 `secret_found`、`error.code=CONTENT_REVIEW`，不会被自动归档或合并，保留容器待人工复核。
+- 错误与状态输出统一经 `safety.mjs` 的 `redact()` 脱敏：匹配前会做 NFKC、去除零宽字符并最多还原 4 层 JSON 字符串转义，同时保留原文偏移以准确替换；覆盖私钥块、平台 token、JWT、Authorization/Cookie、签名 URL、凭据赋值、邮箱/电话/身份证/IP，且不改变未命中文本。可选 `~/.dsh/state/pirten/redaction.json` 增加自定义 `terms`（≤64，最长 128 字）与 `patterns`（≤32，最长 256 字，忽略大小写）；坏 JSON、非法正则或超限条目会被忽略并计数，不阻塞调用。输出始终截断到 1600 字符。
+- `public_source.py` 的 DSH 与 Codex 副本由 `python -B tools/sync_budget.py` 一致性检查（`--write` 可从 DSH 副本同步）。
 
 部署时在上述 plugin 目录运行 `./install.ps1`，会备份并更新当前用户的 DSH 配置。需要已有 DSH 桌面环境、隔离仓库和镜像。安装器不初始化账号或镜像，镜像摘要见 `plugin/isolation.mjs`。项目不包含用户凭据、业务工作树、DSH 与 Codex CLI 本体、Docker 镜像。
 
@@ -106,4 +126,4 @@ npm test
 
 ## 对照和校验
 
-[旧包路径索引](audit/r2-paths.tsv) 逐项保存 r2 的 769 个有效载荷文件。感叹号后为依赖压缩包内路径。[遥测对照](audit/telemetry.tsv) 标出补齐的分支文件和 Git 模式。使用完整 Git 副本执行 `python -B tools/verify.py --all` 核对所有映射、两个遥测树及其可执行位。已编辑的副本可能因摘要不同而校验失败，建议在开发前核验。
+[旧包路径索引](audit/r2-paths.tsv) 逐项保存 r2 的 769 个有效载荷文件。感叹号后为依赖压缩包内路径。[遥测对照](audit/telemetry.tsv) 标出补齐的分支文件和 Git 模式。使用完整 Git 副本执行 `python -B tools/verify.py --all` 核对所有映射、两个遥测树及其可执行位。已编辑的副本会因摘要不同而校验失败：开发期间用 `--write` 更新摘要，提交前再跑一次无参数校验与 `tools/sync_budget.py`。
