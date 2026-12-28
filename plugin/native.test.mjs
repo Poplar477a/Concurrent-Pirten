@@ -63,6 +63,20 @@ test('failure telemetry redacts nested input and keeps retry metadata',()=>{
  assert.doesNotMatch(JSON.stringify(e),/private|password=/)
  assert.equal(redact('https://example.invalid/foo'),'[redacted]')
 })
+import {operatorPause,setOperatorPause} from './lifecycle.mjs'
+test('operator pause is account-specific and release preserves provider cooldowns',()=>{
+ const dir=fs.mkdtempSync(join(tmpdir(),'dsh-manual-'))
+ hold(dir,'original',500)
+ const until=setOperatorPause(dir,'original',0,true)
+ assert.ok(until>Date.now()+86000000)
+ assert.equal(operatorPause(dir,'developer'),0)
+ assert.throws(()=>setOperatorPause(dir,'original',until-1,false))
+ assert.equal(setOperatorPause(dir,'original',until,false),0)
+ assert.ok(cooldown(dir,'original')>480000)
+ assert.equal(fs.readdirSync(dir).length,1)
+ for(const f of fs.readdirSync(dir))fs.unlinkSync(join(dir,f))
+ fs.rmdirSync(dir)
+})
 test('cooldown is scoped and cannot be shortened',()=>{
  const dir=fs.mkdtempSync(join(tmpdir(),'dsh-hold-'))
  hold(dir,'a',500)

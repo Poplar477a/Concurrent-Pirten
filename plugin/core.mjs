@@ -1,7 +1,7 @@
 import {recordFailure,requireTransport,transportState} from './transport.mjs'
 import {captureNote,completionOf,eligibleLength} from './handoff.mjs'
 import {fault,redact} from './safety.mjs'
-import {cooldown,hold,removeVerified} from './lifecycle.mjs'
+import {cooldown,hold,operatorPause,removeVerified} from './lifecycle.mjs'
 import {guard,protectedPath,outsideCount} from './guard.mjs'
 import {bindBatch,policy,acquireSeat,freeSeat} from './limits.mjs'
 import {archiveSlot,vault,inspect,prepare,hasRustImage,execute,docker,location,loadPlan} from './isolation.mjs'
@@ -109,6 +109,7 @@ export async function start(w,head,id,scope){
  compile(w)
  check(/^[a-f0-9]{64}$/.test(scope?.fingerprint)&&digest(w,head,scope)===id,'计划与批次不匹配')
  fs.mkdirSync(state,{recursive:true})
+ if(scope.account&&operatorPause(state,scope.account))throw new Block('本机暂停新增会话，保留在途任务')
  requireTransport(state,scope)
  const dir=join(state,id),key='p'+id.slice(0,15)
  check(!fs.existsSync(dir),'该批次已登记，请查询状态，禁止重复派发')
@@ -125,7 +126,7 @@ export async function start(w,head,id,scope){
    fs.mkdirSync(dir)
    const series=scope.sequence?{batch:scope.sequence.batch,previous:scope.sequence.prior.length,
      remaining:scope.sequence.remaining.length,fixed:scope.sequence.fixed}:undefined
-   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.4',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
+   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.5',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
  },state),'账号变更或忙碌，停止派发')
  try{
    const worker=spawn(process.execPath,[join(import.meta.dirname,'worker.mjs'),id],{windowsHide:true,detached:true,stdio:'ignore'})

@@ -1,3 +1,4 @@
+import {operatorPause,setOperatorPause} from './lifecycle.mjs'
 import {externalRecovery} from './coordinator.mjs'
 import {classifySlots,transportState,acknowledge} from './transport.mjs'
 import {policy,seats,updateLimit,levels,profiles,switchAccount} from './limits.mjs'
@@ -103,7 +104,7 @@ async function data(path){
  }
 
  if(path==='/workspaces')return memo('catalog',9000,async()=>({projects:await catalog()}))
- if(path==='/batches')return {version,transport:transportState(root,policy()),bindings:bindingStats(join(root,'native')),groups:groups(),preparations:sourceActivity(),batches:list(),...profiles(),...policy(),levels,occupied:seats().length}
+ if(path==='/batches')return {version,operatorUntil:operatorPause(root,policy().account),transport:transportState(root,policy()),bindings:bindingStats(join(root,'native')),groups:groups(),preparations:sourceActivity(),batches:list(),...profiles(),...policy(),levels,occupied:seats().length}
  if(path==='/recent')return memo('recent',45000,async()=>({recent:await history()}))
  const batch=list().find(x=>path==='/batch/'+x.id)
  if(!batch)return null
@@ -144,8 +145,8 @@ export function dashboard(){
    if(req.headers.host!==host||
       (req.headers.origin&&req.headers.origin!=='http://'+host))return end(403)
    try{
-     if(external&&req.method==='POST'&&req.url!=='/remedy')return end(403)
-     if(req.method==='POST'&&['/limit','/account-import','/account-switch','/transport-release','/remedy'].includes(req.url)){
+     if(external&&req.method==='POST'&&!['/remedy','/operator-pause'].includes(req.url))return end(403)
+     if(req.method==='POST'&&['/limit','/account-import','/account-switch','/transport-release','/operator-pause','/remedy'].includes(req.url)){
        const max=req.url==='/account-import'?262144:req.url==='/remedy'?512:256
        if(req.headers.origin!=='http://'+host||req.headers['x-pirten-view']!=='1'||
           req.headers['content-type']!=='application/json'||!(Number(req.headers['content-length'])<=max))return end(403)
@@ -155,7 +156,11 @@ export function dashboard(){
        let next
        try{
          const input=JSON.parse(body)
-         if(req.url==='/remedy'){
+         if(req.url==='/operator-pause'){
+           const p=policy()
+           if(input.rev!==p.rev||input.account!==p.account||typeof input.paused!=='boolean')return end(409,'{}')
+           next={ok:true,operatorUntil:setOperatorPause(root,p.account,input.until,input.paused)}
+         }else if(req.url==='/remedy'){
            if(!/^[a-f0-9]{64}$/.test(input.batch)||!input.receipt||!input.validUntil||!input.intent)return end(400)
            const result=await externalRecovery(input.batch,input)
            next={ok:result.ok,code:result.error?.code,dispatched:!!result.dispatched,jobs:result.jobs}

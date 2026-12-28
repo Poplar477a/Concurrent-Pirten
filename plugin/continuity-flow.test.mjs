@@ -22,7 +22,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
  syncBuiltinESMExports()
  const plans=new Map(),started=[],accepted=new Set()
  const merged=id=>({source:'/audit/'+id+'/combined',head:hash('merge'+id).slice(0,40)})
- let changes=[],blocked=false,interrupted=null,bad=false,regression=true
+ let short=true,changes=[],blocked=false,interrupted=null,bad=false,regression=true
  globalThis.testIO={
    savePlan:(id,plan)=>plans.set(id,structuredClone(plan)),
    loadPlan:id=>structuredClone(plans.get(id)),
@@ -42,7 +42,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
        for(const m of Object.values(slots))Object.assign(m,{gitVerified:true,pirtenModelMatched:true,highEffort:true,sessions:1,
          outside:0,dirtyCount:0,uncommitted:false,calls:27})
        Object.assign(slots.task7,{archived:false,commit:plans.get(id).head,commitCount:0,changed:0,gitAudit:'review',
-         calls:9,completion:{state:'unknown'},lengthState:'short',flags:['stream_interrupted'],streamFailure:'DISCONNECTED',
+         calls:short?9:25,completion:{state:'unknown'},lengthState:short?'short':'ready',flags:['stream_interrupted'],streamFailure:'DISCONNECTED',
          uncommitted:bad,error:{stage:'transport',code:'STREAM_INTERRUPTED'}})
        return {slots,status:'needs_review',pause:{slot:'task7',reason:'audit_review'},results:tasks.map(({slot})=>({slot,exit:slot==='task7'?1:0}))}
      }
@@ -213,6 +213,13 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const oldHead=read(base).head,priorCount=started.length
  assert.equal((await recover('resume')).error.code,'RECOVERY_BLOCKED')
  accepted.add(interrupted)
+ fs.mkdirSync(join(root,interrupted))
+ assert.equal((await recover('resume')).error.code,'ORIGINAL_SESSION_REQUIRED')
+ const shortView=await externalRecovery(interrupted)
+ assert.equal(shortView.blocked,'ORIGINAL_SESSION_REQUIRED')
+ assert.equal(shortView.receipt,undefined)
+ assert.equal(started.length,priorCount)
+ short=false
  const view=await recover('inspect',{request:'检查'})
  assert.deepEqual(view.recovery?.items,[7],JSON.stringify(view.error))
  assert.equal(view.recovery.accepted,19)
@@ -234,7 +241,6 @@ test('coordinator routes immutable successors, survives a cap change and does no
  assert.equal(mergedResult.recovery.merged,19,JSON.stringify(mergedResult.error))
  assert.equal(read(base).head,merged(interrupted).head)
  assert.equal(started.length,priorCount)
- fs.mkdirSync(join(root,interrupted))
  const inspection=await externalRecovery(interrupted.slice(0,10))
  assert.equal(inspection.dispatched,false)
  assert.deepEqual(inspection.itemsToResume,['task7'],JSON.stringify(inspection.error))

@@ -18,6 +18,8 @@ test('recovery selects only the interrupted file and pins receipts',()=>{
  const s=fixture(),picked=selection(r,s,plan)
  assert.deepEqual(picked.files,['src/Rust/inference_trial/m6.rs'])
  assert.equal(picked.accepted.length,19)
+ assert.equal(describeRecovery(r,s).code,'ORIGINAL_SESSION_REQUIRED')
+ s.jobs[6].calls=18
  assert.deepEqual(describeRecovery(r,s).failed,[7])
  assert.throws(()=>selection({...r,published:true,partial:{key:'other'}},s,plan))
  assert.throws(()=>selection({...r,repairOf:'prior'},s,plan))

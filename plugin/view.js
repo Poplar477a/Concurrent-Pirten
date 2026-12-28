@@ -286,7 +286,7 @@ $('inspectRemedy').onclick=async()=>{
    const count=taken.filter(t=>t.takeoverAudit==='verified').length
    $('remedyMessage').textContent=next?'已有接手批次 '+next+'，已匹配 '+taken.length+' 项，其中 '+count+' 项通过 Git 审计。禁止重复派发。':
      result.receipt?'允许接续的原任务为 '+result.itemsToResume.join('、')+'。请先核实没有重复操作和未处理的外部影响。':
-     '保留现场，暂不可接续。请检查交接、基线和派发状态。原因 '+result.blocked
+     result.blocked==='ORIGINAL_SESSION_REQUIRED'?'原会话过短或用量未知。已阻止转为新会话。':'保留现场，暂不可接续。原因 '+result.blocked
    const links=[]
    for(const t of result.items){
      const row=document.createElement('p')
@@ -314,7 +314,7 @@ $('inspectRemedy').onclick=async()=>{
        void trackTakeover(tracking)
      }
    }
-   if(result.receipt){
+   if(result.receipt&&!current.operatorUntil){
      recovery={batch:id,receipt:result.receipt,validUntil:result.validUntil}
      $('resumeRemedy').hidden=false
    }
@@ -323,7 +323,7 @@ $('inspectRemedy').onclick=async()=>{
 }
 $('resumeRemedy').onclick=async()=>{
  const proof=recovery
- if(!proof||proof.batch!==remedyId||!confirm('已核实未完成工作且允许使用额度？仅用新工作槽接续列出的任务，不向旧会话追加调用。'))return
+ if(!proof||proof.batch!==remedyId||!confirm('确定新开会话接手这些开发任务？旧会话轮数不变，可能影响旧记录结算及近期通过率。'))return
  recovery=null
  $('resumeRemedy').hidden=true
  try{
@@ -403,7 +403,26 @@ $('releaseTransport').onclick=async()=>{
  catch{$('error').textContent='保护状态已更新或仍有在途任务，请核对当前状态。'}
  refresh(true)
 }
+let changingPause=false
+$('togglePause').onclick=async()=>{
+ if(!current||changingPause)return
+ const {operatorUntil:until,rev,account}=current
+ if(until&&!confirm('已核对平台待判记录，允许本账户再开新会话？解除暂停不会自动补发。'))return
+ changingPause=true
+ $('togglePause').disabled=true
+ try{
+   const r=await accountPost('/operator-pause',{account,rev,until,paused:!until})
+   if(!r.ok)throw Error()
+ }catch{alert('未能更改暂停状态，请重新检查。')}
+ finally{changingPause=false;refresh(true)}
+}
 function updateControls(x){
+ const until=x.operatorUntil
+ $('manualTitle').textContent=until?'当前账户新派发已暂停':'新会话保护'
+ $('manualMessage').textContent=until?'本机暂停到 '+date(until)+'。在途请求继续。请先核对 Pirten 待判会话和最近 20 条记录。':'可暂停当前账户 24 小时。保留在途请求和并发设置。'
+ $('togglePause').textContent=until?'核对后解除暂停':'暂停新派发 24 小时'
+ $('togglePause').disabled=changingPause||!Number.isSafeInteger(until)
+ if(until){recovery=null;$('resumeRemedy').hidden=true}
  if(current&&x.rev<current.rev)return
  if('bindings' in x){
    const b=x.bindings

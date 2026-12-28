@@ -1,6 +1,6 @@
 import {unsafe} from './core.mjs'
 import {draftProof} from './draft.mjs'
-import {selection,checkRecoveryRequest,describeRecovery} from './recovery.mjs'
+import {selection,checkRecoveryRequest,describeRecovery,shortOriginal} from './recovery.mjs'
 import {rustAcceptance} from './rust-acceptance.mjs'
 import {publicationChain,compareChain,touches,stale,replan} from './baseline.mjs'
 import {requireTransport,transportState} from './transport.mjs'
@@ -21,7 +21,7 @@ import {requestIntent,stageDecision} from './intent.mjs'
 import {launchSource,readSync,showSync} from './source-job.mjs'
 import {fault,fail,redact} from './safety.mjs'
 import {policy} from './limits.mjs'
-import {cooldown,removeVerified} from './lifecycle.mjs'
+import {operatorPause,cooldown,removeVerified} from './lifecycle.mjs'
 import {finishPending} from './unstarted.mjs'
 import {continueIntent,sourcesFor,nextJobs} from './inherit.mjs'
 import {rampRequest,rampView,stageWork,audited} from './ramp.mjs'
@@ -227,7 +227,8 @@ async function staged(ctx,r,dir){
        maxTasks:w.tasks.length,phase:{...phase,workspace:owner.workspace,session:owner.session},fingerprint:hash(ctx.workspace+ctx.session+ctx.turn+ctx.request)})
      if(active.account!==scope.account||scope.provider!==active.provider)fail('ACCOUNT_CHANGED','账号已经变更')
      requireTransport(state,scope)
-     const wait=cooldown(state,scope.account)
+     if(operatorPause(state,scope.account))fail('OPERATOR_PAUSE','本机已暂停新增会话，保留在途任务')
+ const wait=cooldown(state,scope.account)
      if(wait)throw Object.assign(Error('账号限流等待中'),{status:429,retryAfter:Math.ceil(wait/1000)})
      const id=digest(w,owner.head,scope)
      await savePlan(id,{w,head:owner.head,scope,until:Date.now()+900000})
@@ -386,6 +387,10 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  if(mode==='inspect'&&!s.recovery)return {...s,dispatched:false,next:'当前没有可恢复的响应流中断'}
  const plan=await verifiedPlan(r)
  const selected=selection(r,s,plan,ctx[external]?.manual)
+ if(mode!=='merge'&&shortOriginal(s)){
+   if(mode==='inspect')return {...s,dispatched:false,next:'原会话过短，禁止通过新会话补救'}
+   fail('ORIGINAL_SESSION_REQUIRED','原会话过短或用量未知，禁止派生新会话','保留封存记录，不重投。只核对原会话的真实未完成工作。')
+ }
  const {accepted,failed,key,pending,files}=selected
  const drafts={}
  for(const [i,t] of pending.entries()){
@@ -416,6 +421,7 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  checkRecoveryRequest(authority,r,selected,active,plan,current())
  if(mode!=='merge')await checkWriters(dir,r,files)
  if(mode==='resume')requireTransport(state,active)
+ if(mode!=='merge'&&operatorPause(state,active.account))fail('OPERATOR_PAUSE','本机已暂停新增会话，保留在途任务')
  const wait=cooldown(state,active.account)
  if(wait)throw Object.assign(Error('账号限流保护中'),{status:429,retryAfter:Math.ceil(wait/1000)})
  const preview=preflight(r,{tasks},ctx.request,active.limit,planTasks)
@@ -555,6 +561,10 @@ async function followUp(ctx,dir,file,r){
 }
 async function handle(ctx,dir,file){
  const {action,workspace,session,request,turn}=ctx
+ if((['develop','plan','check'].includes(action)||action==='recover'&&ctx.args?.mode==='resume')&&
+    /补(?:发|足|满|齐).{0,12}(?:轮数|短会话|调用次数)|(?:原会话|原对话|同一会话|短会话|旧会话|轮数不足).{0,14}(?:补发|续跑|继续|补足|恢复)|(?:禁止|不要|不能)新(?:开|建)(?:会话|对话)/.test(request)){
+   fail('ORIGINAL_SESSION_REQUIRED','只允许原会话，未启动新会话','检查原任务是否仍未完成。不能把新工作槽作为原会话恢复。')
+ }
  let args=ctx.args||{}
  let r=ctx[newRecord]?.record??(fs.existsSync(file)?read(file):null)
  if(r&&(r.workspace!==workspace||r.session!==session||r.project!=='zone-'+session.slice(0,28)))fail('BINDING_MISMATCH','工作区归属不一致')
@@ -809,6 +819,7 @@ async function handle(ctx,dir,file){
  if(step&&(scope.account!==step.account||scope.provider!==step.provider||policy().limit<jobs.length))
     fail('POLICY_CHANGED','派发策略已变更，未启动新任务','重新核对当前账号和上限')
  requireTransport(state,scope)
+ if(operatorPause(state,scope.account))fail('OPERATOR_PAUSE','本机已暂停新增会话，保留在途任务')
  const wait=cooldown(state,scope.account)
  if(wait)throw Object.assign(Error('当前账号处于限流等待期'),{status:429,retryAfter:Math.ceil(wait/1000)})
  if(ctx[newRecord]?.prepare)await ctx[newRecord].prepare()
@@ -829,7 +840,7 @@ async function handle(ctx,dir,file){
 // External maintenance resolves the exact original record. Never follow a stale
 // "resume" click into a successor, even if the successor has since failed.
 const external=Symbol('external-recovery')
-export const resumeLabel='继续执行已核实的未完成开发任务'
+export const resumeLabel='新开会话接手已核实的开发任务并继续执行'
 export async function externalRecovery(prefix,approval){
  if(typeof prefix!=='string'||!/^[a-f0-9]{6,64}$/.test(prefix))fail('INVALID_BATCH','请输入面板中的批次前缀')
  const ids=fs.readdirSync(state).filter(n=>/^[a-f0-9]{64}$/.test(n)&&n.startsWith(prefix))
@@ -924,11 +935,13 @@ async function inspectSealed(ctx,dir,file){
  const active=policy()
  let selectionView
  try{
+   if(shortOriginal(s))fail('ORIGINAL_SESSION_REQUIRED','原会话过短或用量未知，禁止新开会话补救')
    if(r.repairOf)ctx[external].manual=await manualProof(r,dir,plan,s)
    const selected=selection(r,s,plan,ctx[external]?.manual)
    const tip=read(join(dir,'baseline.json'))
    if(tip.head!==(r.published?r.next.head:r.head))stale()
    if(active.account!==plan.scope.account||active.provider!==plan.scope.provider)fail('ACCOUNT_CHANGED','账号或接口变化')
+   if(operatorPause(state,active.account))fail('OPERATOR_PAUSE','本机暂停新增会话')
    if(cooldown(state,active.account))fail('RATE_LIMITED','限流等待中')
    if(selected.failed.length>active.limit)fail('GROUP_CAPACITY','可用并发不足')
    await checkWriters(dir,r,selected.files)
