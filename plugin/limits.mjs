@@ -1,0 +1,94 @@
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {homedir} from 'node:os'
+import {randomUUID} from 'node:crypto'
+
+export const levels=[1,2,4,8,16,32]
+const root=join(homedir(),'.dsh/state/pirten')
+export const validId=id=>/^(?:original|developer|p[0-9a-f]{32})$/.test(id)
+export function profiles(dir=root){
+ const path=join(dir,'limits.json')
+ const item=fs.existsSync(path)?JSON.parse(fs.readFileSync(path,'utf8')):{limit:2,confirmed:2,rev:0}
+ const account=item.account??'original'
+ const accounts=item.accounts??[
+  {id:'original',name:'原账户',provider:'free',limit:item.limit,confirmed:item.confirmed},
+  {id:'developer',name:'开发者计划',provider:'ws',limit:2,confirmed:2}]
+ if(!Number.isSafeInteger(item.rev)||!Array.isArray(accounts)||!accounts.some(a=>a.id===account)||
+   accounts.some(a=>!validId(a.id)||!['free','ws'].includes(a.provider)||!levels.includes(a.limit)||!levels.includes(a.confirmed)||a.limit>a.confirmed||typeof a.name!=='string'))throw Error('invalid policy')
+ return {account,rev:item.rev,accounts:accounts.map(({id,name,provider,limit,confirmed})=>({id,name,provider,limit,confirmed}))}
+}
+export function policy(dir=root){
+ const {account,rev,accounts}=profiles(dir)
+ const {provider,limit,confirmed}=accounts.find(a=>a.id===account)
+ return {limit,confirmed,rev,account,provider}
+}
+function save(doc,dir){
+ const tmp=join(dir,randomUUID()+'.tmp')
+ const {limit,confirmed}=doc.accounts.find(a=>a.id===doc.account)
+ fs.writeFileSync(tmp,JSON.stringify({...doc,limit,confirmed,rev:doc.rev+1}),{flag:'wx'})
+ fs.renameSync(tmp,join(dir,'limits.json'))
+ return policy(dir)
+}
+export function registerAccount(item,rev,dir=root){
+ return locked(dir,()=>{
+  const doc=profiles(dir)
+  if(!validId(item.id)||doc.accounts.some(a=>a.id===item.id||a.name===item.name)||doc.accounts.length>=32||doc.rev!==rev)return null
+  doc.accounts.push(item)
+  return save(doc,dir)
+ })
+}
+export function switchAccount({id,rev},dir=root){
+ return locked(dir,()=>{
+  const doc=profiles(dir)
+  if(doc.rev!==rev||!doc.accounts.some(a=>a.id===id)||seats(dir).length||fs.existsSync(join(dir,'active')))return null
+  if(fs.readdirSync(dir).some(name=>/^[a-f0-9]{64}$/.test(name)&&fs.existsSync(join(dir,name,'plan.json'))&&!fs.existsSync(join(dir,name,'outcome.json'))))return null
+  doc.account=id
+  return save(doc,dir)
+ })
+}
+export function bindBatch(scope,fn,dir=root){
+ return locked(dir,()=>{
+   const current=policy(dir)
+   if(scope.account!==current.account||scope.provider!==current.provider)return null
+   fn()
+   return true
+ })
+}
+function locked(dir,fn){
+ fs.mkdirSync(dir,{recursive:true})
+ const path=join(dir,'limits.lock')
+ let fd
+ try{fd=fs.openSync(path,'wx')}catch(e){if(e.code==='EEXIST')return null;throw e}
+ try{return fn()}finally{fs.closeSync(fd);fs.unlinkSync(path)}
+}
+export function updateLimit({limit,rev,confirmQuota},dir=root){
+ return locked(dir,()=>{
+   const old=policy(dir)
+   if(!levels.includes(limit)||rev!==old.rev||limit>old.confirmed&&confirmQuota!==limit)return null
+   const doc=profiles(dir)
+   const a=doc.accounts.find(item=>item.id===old.account)
+   if(a.id==='developer'&&limit>2)return null
+   a.limit=limit
+   a.confirmed=Math.max(a.confirmed,limit)
+   return save(doc,dir)
+ })
+}
+export function seats(dir=root){
+ return fs.existsSync(dir)?fs.readdirSync(dir).filter(f=>/^seat-([0-9]|[12][0-9]|3[01])$/.test(f)):[]
+}
+export function acquireSeat(id,dir=root){
+ if(!/^[a-f0-9]{64}$/.test(id))throw Error('bad batch')
+ return locked(dir,()=>{
+   const used=seats(dir)
+   if(used.length>=policy(dir).limit)return null
+   let n=0
+   while(used.includes('seat-'+n))n++
+   const path=join(dir,'seat-'+n)
+   fs.writeFileSync(path,id,{flag:'wx'})
+   return path
+ })
+}
+export function freeSeat(path,id){
+ if(fs.readFileSync(path,'utf8')!==id)throw Error('seat owner mismatch')
+ fs.unlinkSync(path)
+}

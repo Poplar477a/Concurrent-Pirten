@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pirten · 调用监控</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#17253d;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+header{background:#12223c;color:white}nav,main{max-width:1180px;margin:auto;padding:0 30px}nav,.line,.split{display:flex;align-items:center;gap:12px}nav{height:68px}nav b{font-size:21px;letter-spacing:.3px}nav span{color:#c4cee2}nav svg{width:34px}.push{margin-left:auto}.split{justify-content:space-between;flex-wrap:wrap}
+main{padding-top:28px;padding-bottom:36px}h1,h2,p{margin:0}h1{font-size:25px}h2{font-size:16px}small,.muted,footer{color:#64748b;font-size:13px}button,select{font:inherit;border:1px solid #d6deeb;background:white;color:#213751;padding:8px 13px;border-radius:9px;cursor:pointer;max-width:100%}button:hover,select:hover{border-color:#4865d8}button:disabled{opacity:.6}select{max-width:min(360px,75vw)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin:22px 0 18px}
+article,section{background:white;border:1px solid #dee5ef;border-radius:15px;padding:21px 23px;box-shadow:0 2px 5px #1e385304}article b{font:600 31px/1.5 "Segoe UI",sans-serif;display:block;letter-spacing:-1px}section{margin-bottom:18px}section>.split{margin-bottom:14px}strong{font-size:16px}
+.badge{display:inline-block;border-radius:7px;padding:4px 9px;font-size:12px;background:#eaf0ff;color:#3c55b7;white-space:nowrap}.ok{background:#e1f7f0;color:#087660}.warn{background:#fff0da;color:#a55308}.bad{background:#ffebee;color:#b1223b}#live{color:#88e3cb;font-size:13px}#live.off{color:#ffcb83}
+.row{border-top:1px solid #e8edf5;padding:18px 0 6px;display:grid;grid-template-columns:1.1fr 1.6fr 1.6fr 1fr .86fr;gap:26px;align-items:start;overflow-wrap:anywhere}.row+.row{margin-top:12px}.track{height:8px;background:#edf1f8;border-radius:5px;position:relative;margin:10px 0 6px}.track i{display:block;height:100%;border-radius:inherit;background:#4b65d9}.track i.green{background:#11a88a}.track i.alert{background:#e38428}.track em{position:absolute;top:-3px;height:14px;width:2px;background:#253c69}.row p{margin:5px 0}.row .split{gap:4px}.issue{grid-column:1/-1;color:#a55308}.legend{display:flex;gap:14px;color:#62718a;font-size:12px}.legend span:before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;background:#5971db;margin-right:6px}.legend span+span:before{background:#edac54}
+#bars{display:flex;gap:1.5%;position:relative;height:156px;align-items:end;margin:26px 6px 28px;background:repeating-linear-gradient(to top,#e8edf4 0 1px,transparent 1px 25%)}.col{position:relative;flex:1;background:#5971db;border-radius:5px 5px 0 0;max-width:50px;text-align:center;min-width:0}.col.low{background:#edac54}.col b,.col small{position:absolute;left:50%;transform:translateX(-50%);font-size:12px}.col b{bottom:100%;padding-bottom:2px}.col small{top:calc(100% + 3px)}#bars em{position:absolute;width:100%;border-top:1px dashed #9e6a24;z-index:1;pointer-events:none}#bars .col:hover{filter:brightness(.88)}footer{text-align:center}#error:not(:empty){margin:14px 0;padding:10px 16px;background:#fff1dc;color:#94511d;border-radius:9px}
+@media(max-width:850px){.grid,.row{grid-template-columns:1fr 1fr}.row>div:first-child{grid-column:1/-1}.row{gap:14px}nav,main{padding-left:16px;padding-right:16px}.grid{gap:10px}article,section{padding:15px}#controls{flex-wrap:wrap}.col small{display:none}#bars{margin-bottom:10px}}
+@media(max-width:520px){nav{gap:7px}nav span{display:none}nav #live{display:inline}article b{font-size:24px}small,.muted{font-size:12px}#bars{gap:1%}.col b{font-size:10px}.row strong{font-size:14px}.row{gap:12px}#controls{gap:5px}select{max-width:66vw}h1{font-size:22px}}
+.audit{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:10px 22px;background:#f6f8fc;padding:12px 15px;border-radius:9px;font-size:13px;overflow-wrap:anywhere}.audit code{color:#234780;font-size:13px;overflow-wrap:anywhere}.repo{display:grid;grid-template-columns:1.4fr 1fr 1fr auto;gap:10px;border-top:1px solid #e8edf5;padding:12px 0;align-items:center;overflow-wrap:anywhere}.repo:last-child{padding-bottom:0}@media(max-width:650px){.repo{grid-template-columns:1fr 1fr}.audit{gap:8px}}
+details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1px solid #e0e6fb;padding:11px 14px;border-radius:9px;color:#273b74}summary{cursor:pointer;overflow-wrap:anywhere}summary::marker{color:#4766d6}summary span{margin-left:10px;color:#465677;font-size:13px}.task pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:380px;overflow:auto;padding:12px;background:white;color:#243550;border-radius:6px;line-height:1.8;font-family:inherit}.task .tools{display:flex;gap:12px;align-items:center;justify-content:space-between;padding-top:8px}.task button{padding:4px 9px;font-size:12px}.col{cursor:pointer}.col:after{content:"";position:absolute;left:0;right:0;bottom:-12px;height:max(40px,100%)}.col:hover:after{background:#4e65db12;border-radius:5px}.col:focus{outline:2px solid #1936c4}#timer{font-size:13px;color:#354d9a}#past{margin-top:12px}#controls{flex-wrap:wrap}.row{row-gap:12px}.skipped{margin:10px 0}#timer:disabled{opacity:.6}@media(max-width:520px){#controls select{max-width:100%}#picker{width:100%}.task summary span{display:block;margin:4px 0}}#capacity{margin-top:18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:13px 19px;background:white;border:1px solid #dbe4ef;border-radius:13px}#capacity .line{flex-wrap:wrap}#capacity small{width:100%}#apply{background:#3452ba;color:white}#pulse{color:#087660}#activeCount{font-size:17px}#limit{min-width:72px}#capacity .line span{font-size:13px}@media(max-width:520px){#capacity{padding:12px}#capacity .line{gap:8px}#capacity .line span{font-size:12px}}
+#profiles{border:1px solid #d9e2f0;border-radius:13px;background:#fff;padding:14px 18px;margin:14px 0}
+#profiles .line{flex-wrap:wrap;gap:10px}#profiles select,#profiles input{max-width:100%;min-width:0}
+#profiles .line>strong{font-size:15px}#who{color:#344bb2}#accounts{flex:1;max-width:345px!important}
+#profiles button.primary{background:#354ab4;color:white;border-color:#354ab4}
+#profiles button:disabled{opacity:.55;cursor:default}#accountNote{display:block;margin-top:8px}
+#profileForm{margin-top:13px;border-top:1px solid #e6eaf5;padding-top:14px}
+#profiles input{font:inherit;padding:8px;border:1px solid #d6deeb;border-radius:8px}
+#profiles input[type=file]{width:270px;background:#f8faff}
+#profileForm small{display:block;line-height:1.6;margin-top:8px}
+@media(max-width:610px){#profiles{padding:12px}#profiles .line>strong,#who,#accounts,#profiles input[type=file]{width:100%;max-width:100%!important;flex:auto}}
+#parallelCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(124px,1fr));gap:10px;margin-top:14px}
+#parallelCards .team{display:flex;flex-direction:column;gap:5px;background:#f6f8fc;border:1px solid #e1e6ef;padding:12px;border-radius:10px;box-shadow:none;font-size:13px}
+#parallelCards .team b{font-size:14px;margin:0}
+#parallelCards .busy{background:#edf3ff;border-color:#c3d7ff;color:#2447aa}
+#parallelCards .ok{background:#effaf4;border-color:#c4e8d1;color:#146845}
+#parallelCards .bad{background:#fff3ef;border-color:#f7caba;color:#a23226}
+</style>
+<header><nav><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#526de6"/><path d="M6 19h6l4-10 5 18 4-11 2 3h4" stroke="white" fill="none" stroke-width="2.6" stroke-linejoin="round"/></svg><b>Pirten</b><span> /　DeepSeek Harness</span><span class="push" id="live" role="status">●　正在连接</span></nav></header>
+<main>
+<div class="split"><div><h1>调用监控</h1><p class="muted" id="stamp">读取本机批次…</p></div>
+<div class="line" id="controls"><select id="picker" aria-label="选择批次"><option value="">自动跟随最新批次</option></select><select id="timer" aria-label="自动刷新间隔"><option value="live">实时推送</option><option value="5">自动 · 5 秒</option><option value="10">自动 · 10 秒</option><option value="30">自动 · 30 秒</option><option value="60">自动 · 60 秒</option><option value="0">暂停刷新</option></select><button id="refresh">↻ 刷新</button></div></div>
+<div id="profiles">
+<div class="line"><strong>Pirten 隔离执行账号</strong><b id="who">读取中</b><select id="accounts" aria-label="选择账号" disabled></select><button id="switchAccount" disabled>切换账号</button><button id="importToggle" aria-expanded="false" aria-controls="profileForm">导入 .sh</button></div>
+<small id="accountNote" role="status">隔离执行使用 gpt-6.3-astra 高强度。目标 18 至 67 次真实调用，60 次开始收尾，68 次交接。切换账号不会自动派发。</small>
+<div id="profileForm" hidden>
+<div class="line"><input type="file" id="scriptFile" aria-label="Pirten 配置脚本" accept=".sh"><input id="accountName" autocomplete="off" placeholder="账号备注，如 开发者 2" aria-label="账号备注" maxlength="24"><label for="accountLimit">初始上限</label><select id="accountLimit"></select><button id="saveAccount" class="primary">加密导入</button></div>
+<small>选择 Pirten 官方配置文件（最多 128 KB）。只提取支持的字段，不执行脚本。凭据使用 Windows DPAPI 加密保存在本机。备注仅用中文、字母、数字或空格，请勿填写密钥。导入后需单独切换。</small>
+</div></div>
+<div id="capacity"><div class="line"><span id="pulse">正在连接</span><b id="activeCount">运行 —</b><span id="used">占用 —</span><span id="waiting">等待 —</span></div><div class="line"><label for="limit">全局并发上限</label><select id="limit" disabled></select><button id="apply" disabled>更新上限</button></div><small id="message" role="status">上限对所有对话生效。降档不打断正在执行的任务。</small></div>
+<div id="error" role="alert"></div><section id="rollup" hidden><div class="split"><h2>分阶段派发</h2><span class="badge" id="rollState"></span></div><p id="rollSummary"></p><small id="rollTests"></small></section><div class="grid" id="summary"></div>
+<section id="parallelGroups" hidden><div class="split"><h2>并发分组</h2><small id="parallelCount"></small></div><div id="parallelCards"></div></section>
+<section><div class="split"><div class="line"><h2 id="project">槽位详情</h2><span class="badge" id="state">加载中</span></div><small id="meta"></small></div><div id="rows">正在读取隔离区统计…</div></section>
+<section id="preparing" hidden><h2>MAA 源码与构建工具</h2><div id="sources"></div></section>
+<section><div class="split"><h2>Git 工作区</h2><small id="bindings">正在读取绑定信息…</small><small id="vault">正在检查基线容器…</small></div><div id="catalog"></div></section>
+<section><div class="split"><div><h2>最近会话调用次数</h2><small id="hist">读取最近 20 份本地记录…</small></div><div class="legend"><span>达到 18 次</span><span>低于 18 次</span></div></div>
+<div id="bars"></div><div class="split"><small>较早 → 最新 · 点击柱形查看指令</small><small id="sample"></small></div><div id="past"></div></section>
+<footer>仅本机可见　·　历史记录可能含零调用失败项，官方判分未知。</footer>
+</main><script src="/view.js"></script></html>

@@ -1,0 +1,138 @@
+import sys, json, subprocess, hashlib, re
+from pathlib import Path
+from session_metrics import usage
+
+def git(root,*args):
+    return subprocess.check_output(["git","--no-optional-locks","-C",str(root),*args],
+                                   stderr=subprocess.DEVNULL).decode().rstrip('\n')
+
+def handoff_text(wt,slot):
+    import os,stat
+    if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',slot) or wt.resolve()!=wt:
+        return dict(noteError='unsafe')
+    try:
+        fd=os.open(wt/('HANDOFF-'+slot+'.md'),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as stream:
+            info=os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>24576:
+                return dict(noteError='unsafe')
+            raw=stream.read(24577)
+            if len(raw)!=info.st_size or b'\0' in raw:return dict(noteError='unsafe')
+            return dict(noteText=raw.decode('utf-8','strict'))
+    except FileNotFoundError:return dict(noteError='missing')
+    except (OSError,ValueError,UnicodeError):return dict(noteError='unsafe')
+
+def rules_digest(home):
+    import os,stat
+    digest=hashlib.sha256()
+    try:
+        for name in ('AGENTS.md','skills/session-handoff/SKILL.md'):
+            path=home/name
+            if path.resolve()!=path:return None
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as stream:
+                info=os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not 0<info.st_size<=32768:return None
+                data=stream.read(32769)
+                if len(data)!=info.st_size:return None
+                digest.update(data)
+        return digest.hexdigest()
+    except (OSError,ValueError,RuntimeError):return None
+
+def main():
+    project,branch,key,base,*slots=sys.argv[1:]
+    capture=slots[-1:]==['--handoff']
+    if capture:slots.pop()
+    root=Path("/workspace")/project
+    head=git(root,"rev-parse","refs/heads/"+branch)
+    dirty=bool(git(root,"status","--porcelain"))
+    result=dict(head=head,clean=not dirty,branchMatches=git(root,"branch","--show-current")==branch)
+    home=Path("/root/.codex-wt")
+    if key=="history":
+        files=sorted(home.glob("*/sessions/*/*/*/*.jsonl"),key=lambda f:f.stat().st_mtime,reverse=True)[:20]
+        result["recent"]=[dict(usage(f),ref=hashlib.sha256(str(f).encode()).hexdigest(),at=int(f.stat().st_mtime*1000)) for f in files]
+    elif key:
+        result["slots"]={}
+        for slot in slots:
+            wt=Path("/workspace-wt")/key/slot
+            files=list((home/(key+"-"+slot)/"sessions").rglob("*.jsonl"))
+            row=usage(max(files,key=lambda f:f.stat().st_mtime)) if files else dict(budget="unknown")
+            row["sessions"]=len(files)
+            if len(files)==1 and files[0].is_file() and not files[0].is_symlink():
+                with files[0].open(encoding="utf8",errors="ignore") as stream:
+                    for entry in stream:
+                        if '"turn_context"' not in entry: continue
+                        try: event=json.loads(entry)
+                        except ValueError: continue
+                        if event.get("type")!="turn_context": continue
+                        ctx=event["payload"]
+                        row["pirtenModelMatched"]=row.get("pirtenModelMatched", True) and ctx.get("model")=="gpt-6.3-astra"
+                        row["highEffort"]=row.get("highEffort", True) and ctx.get("effort")=="high"
+            row["running"]=False
+            for proc in Path('/proc').glob('[0-9]*/comm'):
+                try:
+                    if proc.read_text().strip()=='codex' and (proc.parent/'cwd').resolve()==wt:
+                        row["running"]=True
+                        break
+                except OSError:
+                    continue
+            err=Path("/tmp")/("wt-"+key+"-"+slot)/"agent.err"
+            if capture:
+                row['rulesHash']=rules_digest(home/(key+'-'+slot))
+                row['handoffReminded']=(err.parent/'handoff-reminded').is_file()
+            receipt=err.parent/'budget.json'
+            if receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size<256:
+                try:
+                    stage=json.loads(receipt.read_text()).get('stage')
+                    if stage in ('normal','warn','finish','handoff','commit','stop','invalid'):row['governor']=stage
+                except (OSError,ValueError,AttributeError): pass
+            for stamp in ("start","end"):
+                marker=err.parent/("exec."+stamp)
+                if marker.is_file() and not marker.is_symlink() and marker.stat().st_size<18:
+                    value=marker.read_text().strip()
+                    if value.isdigit(): row[stamp+"Ms"]=int(value)
+            if err.is_file() and not err.is_symlink():
+                with err.open("rb") as log:
+                    log.seek(max(0,err.stat().st_size-16384))
+                    for line in log.read().splitlines():
+                        if line.startswith(b"ERROR:") and b"stream disconnected before completion" in line.lower():
+                            row["streamFailure"]="DECODE" if b"decoding response body" in line.lower() else "DISCONNECTED"
+                        for code in (400,401,403,404,429,500,502,503,504):
+                            if (line.startswith((b"ERROR:",b"Reconnecting",b"WARNING:")) and re.search(rb"(?<!\d)"+str(code).encode()+rb"(?!\d)",line)):
+                                delay=re.search(rb"retry[-_ ]after[ =:]+(\d+)",line,re.I)
+                                if delay: row["retryAfter"]=int(delay[1])
+                                row["providerDenied"]=code
+                                row["providerDetail"]=line.decode("utf8","replace")[:1500]
+            row["gitVerified"]=False
+            if (wt/".git").exists():
+                row["branch"]=git(wt,"branch","--show-current")
+                row["gitVerified"]=(row["branch"]=="wt/"+key+"/"+slot
+                    and git(wt,"rev-parse","--show-toplevel")==str(wt)
+                    and git(wt,"rev-parse","--path-format=absolute","--git-common-dir")==str(root/".git")
+                    and head==base and not dirty and result["branchMatches"]
+                    and subprocess.run(["git","-C",str(wt),"merge-base","--is-ancestor",base,"HEAD"],
+                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0)
+                row["commitCount"]=int(git(wt,"rev-list","--count",base+"..HEAD"))
+                # NUL framing keeps newlines and non-ASCII names intact. Disable
+                # rename detection so both sides of a move are checked.
+                pending=git(wt,"status","--porcelain=v1","-z","--no-renames","--untracked-files=all")
+                unsaved={entry[3:] for entry in pending.split("\0") if entry}
+                ignored={p for p in git(wt,"ls-files","--others","--ignored","--exclude-standard","-z").split("\0") if p}
+                ignored.discard("HANDOFF-"+slot+".md")
+                row["ignoredCount"]=len(ignored)
+                unsaved.update(ignored)
+                row["dirtyCount"]=len(unsaved)
+                row["handoffExists"]=(wt/("HANDOFF-"+slot+".md")).is_file()
+                if capture and row["gitVerified"]:row.update(handoff_text(wt,slot))
+                row["uncommitted"]=bool(unsaved)
+                row["commit"]=git(wt,"rev-parse","HEAD")
+                paths=git(wt,"diff","--no-renames","--name-only","-z",base+"..HEAD")
+                row["paths"]=[p for p in paths.split("\0") if p]
+                touched=git(wt,"log","--format=","--name-only","--no-renames","-z",base+"..HEAD")
+                row["touched"]=sorted(unsaved | set(row["paths"]) | {p for p in touched.split("\0") if p})
+            result["slots"][slot]=row
+    print(json.dumps(result))
+
+if __name__=="__main__":
+    main()
+

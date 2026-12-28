@@ -1,0 +1,19 @@
+{
+  "name": "dsh-pirten-workspaces-v2614",
+  "version": "2.6.14",
+  "private": true,
+  "type": "module",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test recovery.test.mjs continuity.test.mjs continuity-flow.test.mjs handoff-flow.test.mjs handoff.test.mjs bindings.test.mjs test.mjs native.test.mjs inherit.test.mjs pipe.test.mjs safety.test.mjs guard.test.mjs intent.test.mjs toolchain.test.mjs ramp.test.mjs parallel-intent.test.mjs combine.test.mjs mediation.test.mjs"
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  },
+  "main": "./native.mjs",
+  "exports": "./native.mjs"
+}

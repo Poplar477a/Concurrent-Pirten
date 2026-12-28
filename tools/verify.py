@@ -1,0 +1,113 @@
+"""Check an unmodified source snapshot. Use --prepare to unpack the local zod dependency."""
+import argparse
+import csv
+import hashlib
+import subprocess
+import zipfile
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parents[1]
+VENDOR = ROOT / 'vendor/zod-3.25.76.zip'
+MODULES = ROOT / 'plugin/node_modules'
+
+def require(ok, label):
+    if not ok:
+        raise SystemExit('Verification failed: ' + label)
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def git(*args, data=None):
+    return subprocess.check_output(['git', '-C', str(ROOT), *args], input=data)
+
+def rows(name):
+    with (ROOT / 'audit' / name).open(encoding='utf-8-sig', newline='') as stream:
+        return list(csv.DictReader(stream, delimiter='\t'))
+
+def safe(root, name):
+    path = PurePosixPath(name)
+    require(bool(path.parts) and not path.is_absolute() and '..' not in path.parts
+            and not any(c in name for c in ('\\', ':')), name)
+    f = root.joinpath(*path.parts)
+    require(f.resolve() == f.absolute() and f.resolve().is_relative_to(ROOT), name)
+    return f
+
+def verify_local():
+    items = rows('r2-paths.tsv')
+    require(len(items) == len({r['r2Path'] for r in items}) == 769, 'r2 mapping')
+    require(len({(r['branch'],r['path']) for r in items}) == len(items), 'duplicate mapping')
+    extracted = {}
+    with zipfile.ZipFile(VENDOR) as z:
+        for r in items:
+            if r['branch'] != 'main':
+                continue
+            name = r['path']
+            if '!' in name:
+                file, part = name.split('!',1)
+                require(safe(ROOT,file) == VENDOR and part.startswith('zod/'), name)
+                b = z.read(part)
+                extracted[part] = b
+            else:
+                b = safe(ROOT,name).read_bytes()
+            require(digest(b) == r['sha256'], name)
+        require(len(z.namelist()) == len(extracted) == 596 and set(z.namelist()) == set(extracted), 'zod')
+    for row in rows('main.tsv'):
+        require(digest(safe(ROOT,row['path']).read_bytes()) == row['sha256'], row['path'])
+    print('Main snapshot OK. All 596 vendored dependency files verified.')
+    return items, extracted
+
+def prepare(extracted):
+    # Only create missing files. Never overwrite a local dependency.
+    dest = {safe(MODULES,n): data for n,data in extracted.items()}
+    for f,b in dest.items():
+        require(not f.exists() or (f.is_file() and f.read_bytes() == b), str(f))
+    for f,b in dest.items():
+        if not f.exists():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            with f.open('xb') as stream:
+                stream.write(b)
+    print('Offline dependency ready under plugin/node_modules/zod.')
+
+def resolve_ref(name):
+    for ref in ('refs/heads/'+name,'refs/remotes/origin/'+name):
+        if subprocess.run(['git','-C',str(ROOT),'show-ref','--verify','--quiet',ref]).returncode == 0:
+            return ref
+    raise SystemExit('Missing branch '+name+'. Clone the supplied bundle with all branches.')
+
+def verify_branches(items):
+    telemetry = rows('telemetry.tsv')
+    for r in telemetry:
+        items.append(r)
+    requested = {}
+    for r in items:
+        if r['branch'] != 'main':
+            requested[r['branch'],r['path']] = r
+    refs = {branch:resolve_ref(branch) for branch,_ in requested}
+    require(set(refs) == {'archive/legacy','reference/platform','fixtures/telemetry'}, 'branch list')
+    specs = [refs[branch]+':'+path for branch,path in requested]
+    raw = git('cat-file','--batch',data=('\n'.join(specs)+'\n').encode())
+    pos = 0
+    for row in requested.values():
+        end = raw.index(b'\n',pos)
+        header = raw[pos:end].split()
+        require(len(header)==3 and header[1]==b'blob', row['path'])
+        size = int(header[2])
+        pos = end+1
+        require(digest(raw[pos:pos+size])==row['sha256'],row['path'])
+        pos += size+1
+    require(pos==len(raw), 'git batch')
+    for branch,tree in [('fixtures/telemetry-base','7fa39f3e4f9ffd3206334d6cf0b45ab664b91432'),
+                        ('fixtures/telemetry','b5d48cc1a99c93eb815364629a82b49f84f4de23')]:
+        require(git('rev-parse',resolve_ref(branch)+'^{tree}').decode().strip()==tree,branch)
+    print('All 769 r2 paths and both original telemetry trees verified.')
+
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--prepare',action='store_true',help='restore the packaged dependency offline')
+    parser.add_argument('--all',action='store_true',help='also check reference and historical Git branches')
+    opt=parser.parse_args()
+    entries,library = verify_local()
+    if opt.all:
+        verify_branches(entries)
+    if opt.prepare:
+        prepare(library)

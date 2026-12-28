@@ -1,0 +1,333 @@
+const $=id=>document.getElementById(id)
+const fmt=x=>Number.isFinite(x)?x.toLocaleString('zh-CN'):'—'
+const clock=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false})
+const date=t=>new Date(t).toLocaleString('zh-CN',{hour12:false})
+const duration=s=>s==null?'—':Math.floor(s/60)+' 分 '+Math.floor(s%60)+' 秒'
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const flags={rules_changed:'本槽规则缺失或内容改变',budget_stop:'上下文保护停止 · 保留现场',second_pass_incomplete:'追加复核未完成，保留现场',length_short:'低于 18 次，暂停扩容',length_unknown:'调用计数无法核实',length_handoff:'已到交接线',length_limit:'已到平台上限',stream_interrupted:'模型响应流中断',rate_limited:'服务端限流',startup_error:'启动失败，停止派发',interrupted:'批次已中止，未确认模型调用',not_started:'未派发',batch_frozen:'因批次冻结未派发',preparation_failed:'容器准备失败',execution_timeout:'等待退出文件超时',execution_error:'执行阶段异常',provider_denied:'服务端拒绝请求',archive_or_run_failed:'执行或归档异常',seal_failed:'容器封存失败',worker_rejected:'工作进程异常',git_invalid:'Git 归属校验失败',session_count:'会话数量异常',audit_review:'Git 审计需复核',exit_unknown:'无退出记录',nonzero_exit:'执行失败',usage_unknown:'暂无调用数据',below_18:'低于 18 次',handoff_required:'达到预算交接线',limit_reached:'达到上限',no_tools_seen:'未检测到工具调用',no_committed_diff:'无提交差异',dirty:'存在未提交改动',outside_ownership:'变更越界'}
+const labels={blocked_403:'服务端拒绝 · 403',blocked_auth:'服务端拒绝',pending:'执行中或排队',finished:'执行已结束',needs_review:'待核对',preflight_failed:'预检失败'}
+async function api(path){
+ const r=await fetch(path,{headers:{'X-Pirten-View':'1'},signal:AbortSignal.timeout(50000)})
+ if(!r.ok)throw Error()
+ return await r.json()
+}
+function gauge(title,n,max,target,color,note){
+ const high=n>=target&&target!==18||target===18&&n>=60
+ return '<div><small>'+title+'</small><div class="split"><strong>'+fmt(n)+'</strong><small>/ '+fmt(max)+'</small></div><div class="track"><i class="'+(high?'alert':color)+'" style="width:'+Math.min(100,(n||0)/max*100)+'%"></i><em style="left:'+target/max*100+'%"></em></div><small>'+note+'</small></div>'
+}
+function audit(r){
+ const mode=r.released?'已释放 · Git 已归档':r.notStarted?'未启动':r.interrupted?'已中止':r.legacy?'旧版共享容器':r.sealed?(r.archived?'已封存 · Git 已归档':'已停止 · 待复核'):r.phase==='prepared'?'已准备 · 待启动':r.queued?'待创建':r.gitVerified?'独立容器 · 联网':'待核实'
+ const state=r.gitVerified?(r.uncommitted?'有未提交改动':'工作树干净'):'Git 未核实'
+ const short=x=>x?esc(x.slice(0,10)):'—'
+ return '<div class="audit"><span class="badge '+(r.legacy||r.uncommitted||r.gitAudit==='review'?'warn':r.gitVerified?'ok':'')+'">'+mode+'</span>'+
+ '<span>'+state+'</span><span>容器 <code>'+esc(r.container||'—')+'</code></span><span>目录 <code>'+esc(r.dir||'—')+'</code></span>'+
+ '<span>分支 <code>'+esc(r.branch||r.expected||'—')+'</code></span><span>基线 → 当前 <code>'+short(r.base)+' → '+short(r.commit)+'</code></span>'+
+ '<span>提交 '+fmt(r.commitCount)+' 次</span><span>会话 '+fmt(r.sessions)+' 个</span></div>'
+}
+let lastCatalog=0
+async function workspaceList(){
+ lastCatalog=Date.now()
+ try{
+   const {projects,measured}=await api('/workspaces')
+   $('vault').textContent='断网基线 · 无宿主挂载 · '+clock(measured)
+   $('catalog').innerHTML=projects.map(p=>'<div class="repo"><b>'+esc(p.project)+'</b><code>'+esc(p.branch||'—')+'</code><code>'+esc(p.head?.slice(0,12)||'—')+'</code><span class="badge '+(p.valid&&p.clean?'ok':'warn')+'">'+(!p.valid?'Git 异常':p.clean?'基线干净':'存在改动')+'</span></div>').join('')
+ }catch{$('vault').textContent='基线不可用 · 暂停创建';$('catalog').textContent='请检查 pirten-vault-v2'}
+}
+function promptBlock(ref,label,summary=''){
+ return '<details class="task" data-ref="'+esc(ref)+'"><summary><b>'+esc(label)+'</b><span>'+esc(summary)+'</span></summary><div class="tools"><small>展开读取…</small><button hidden>复制指令</button></div><pre></pre></details>'
+}
+document.addEventListener('toggle',async e=>{
+ const el=e.target
+ if(!el.matches?.('details.task')||!el.open||el.dataset.loaded)return
+ el.dataset.loaded='1'
+ const ref=el.dataset.ref,pre=el.querySelector('pre'),caption=el.querySelector('small'),copy=el.querySelector('button')
+ try{
+   const result=await api((ref.includes('/')?'/instruction/':'/past/')+ref)
+   caption.textContent=result.kind
+   pre.textContent=result.text||'没有可读取的用户指令'
+   copy.hidden=!result.text
+   copy.onclick=async()=>{
+     try{await navigator.clipboard.writeText(pre.textContent);copy.textContent='已复制'}catch{copy.textContent='请选中文本复制'}
+     setTimeout(()=>copy.textContent='复制指令',1800)
+   }
+ }catch{caption.textContent='暂时无法读取，折叠后重新展开可重试';delete el.dataset.loaded}
+},true)
+function renderGroups(b,rows){
+ const panel=$('parallelGroups'),layout=b?.layout
+ panel.hidden=!layout
+ if(!layout)return
+ $('parallelCount').textContent=layout.groups+' 组 · 每组最多 '+layout.size+' 项 · 共 '+rows.length+' 项'
+ const cards=[]
+ for(let index=0;index<layout.groups;index++){
+   const group=rows.slice(index*layout.size,(index+1)*layout.size)
+   const running=group.filter(r=>r.executorRunning&&!r.sealed).length
+   const passed=group.filter(r=>r.gitAudit==='verified'&&r.archived&&r.completion?.state==='complete').length
+   const failed=group.filter(r=>r.error||r.providerDenied||r.exit>0||r.gitAudit==='review').length
+   const state=failed?'bad':passed===group.length?'ok':running?'busy':''
+   const description=failed?failed+' 项需核对':running?running+' 项执行中':passed===group.length?'全组验收完成':group.every(r=>r.sealed)?'等待验收':'排队或准备中'
+   cards.push('<article class="team '+state+'"><b>第 '+(index+1)+' 组</b><span>'+description+'</span><small>验收 '+passed+' / '+group.length+' · 调用 '+group.reduce((n,r)=>n+(r.calls||0),0)+'</small></article>')
+ }
+ $('parallelCards').innerHTML=cards.join('')
+}
+function render(b,data){
+ const pending=b?.state==='pending'
+ const rows=data.rows, values=rows.filter(r=>Number.isInteger(r.calls))
+ const totals=k=>values.length?fmt(values.reduce((a,r)=>a+(r[k]||0),0)):'—'
+ const hits=values.filter(r=>r.calls>=18).length
+ const peaks=values.map(r=>r.peakInput).filter(Number.isFinite)
+ const cards=[
+ ['批次调用总数',totals('calls'),values.length+' / '+rows.length+' 个槽位有记录'],
+ ['达到 18 次',values.length?hits+' / '+values.length:'—','按有记录的槽位统计'],
+ ['工具调用',totals('tools'),'收到 '+totals('toolResults')+' 次工具结果'],
+ ['最高单次输入',peaks.length?fmt(Math.max(...peaks)):'—','上下文上限 250K tokens'],
+ ['执行并发峰值',fmt(data.peaks?.executing),'实际启动 '+fmt(data.started?.executing)+' / '+rows.length+' 个槽位'],
+ ['容器准备峰值',fmt(data.peaks?.prepared),'进入执行的阶段单独统计']]
+ $('summary').innerHTML=cards.map(([name,value,sub])=>'<article><span class="muted">'+name+'</span><b>'+value+'</b><small>'+sub+'</small></article>').join('')
+ renderGroups(b,rows)
+ const series=b?.progress
+ $('project').textContent=b?.layout?'分组执行明细 · '+b.layout.slots+' 项':series?'第 '+series.batch+' 批 · 前批已合并 '+series.previous+' 项 · 本批 '+b.slots.length+' 项'+(series.fixed?' · 本批之后还有 '+series.remaining+' 项':''):b?.project||'暂无批次'
+ $('state').textContent=labels[b?.state]||'空闲'
+ $('state').className='badge '+(b?.state==='finished'?'ok':b&&!pending?'warn':'')
+ $('meta').textContent=b?(b.revision?'起始版本 '+b.revision+'　·　':'')+date(b.start)+'　·　'+b.id.slice(0,10)+'　·　'+rows.length+' 个槽位　·　'+(b.account==='commandcode'?'CommandCode · DeepSeek V4.1 Flash · high':(current.accounts?.find(a=>a.id===b.account)?'Pirten · '+current.accounts.find(a=>a.id===b.account).name+' · high':'历史账号未记录')):''
+ const open=[...$('rows').querySelectorAll('details[open]')]
+ const template=document.createElement('template')
+ template.innerHTML=rows.map((r,index)=>{
+   const slotLabel=(b?.layout?'第 '+(Math.floor(index/b.layout.size)+1)+' 组 · ':'')+esc(r.slot)
+   const task=promptBlock((r.sourceBatch||b.id)+'/'+r.slot,r.queued||r.notStarted?'计划指令 · 未下发':r.interrupted?'任务指令 · 已中止':'查看下发指令',r.summary)
+   const alerts=(r.flags||[]).filter(f=>!pending||['handoff_required','limit_reached','outside_ownership'].includes(f))
+   if(r.governor && r.governor!=='normal')alerts.push(({warn:'限制扩读',finish:'收尾中',handoff:'交接保护',commit:'仅限提交',stop:'保护停机',invalid:'预算异常'})[r.governor]||'预算核验')
+   else if(r.budget==='wrap')alerts.push('开始收尾')
+   if(r.readError)alerts.push('读取异常')
+   const note=r.calls==null?'尚无统计':r.calls<18?(r.exit!=null?'短会话 · 未达 18 次':'目标 18 次，实际 '+r.calls+' 次'):r.calls>=68||r.peakInput>=180000?'已到交接线':r.lengthState==='unknown'?'计数待核实':'已达到 18 次'
+    const label=r.phase==='frozen'?'因批次冻结未派发':r.phase==='prepare_failed'?'准备失败':r.notStarted?'未启动':r.interrupted?'已中止':r.exit!=null?'退出码 '+r.exit:r.executorRunning?'执行中':r.phase==='starting'?'正在启动':r.phase==='auditing'?'审计中':pending?(r.calls?'已产生调用':'等待数据'):'未返回退出码'
+    if(r.notStarted)return '<div class="skipped"><b>'+slotLabel+'</b><span class="badge warn">'+label+'</span>'+task+(r.pauseReason?'<div class="issue">⚠ 冻结原因：'+esc(flags[r.pauseReason]||r.pauseReason)+'</div>':'')+'</div>'
+   return '<div class="row"><div><strong>'+slotLabel+'</strong><p><span class="badge '+(r.exit?'bad':alerts.length?'warn':r.exit===0?'ok':'')+'">'+label+'</span></p><small>'+ (pending?'批次已用 '+duration((Date.now()-b.start)/1000):duration(r.seconds))+'</small></div>'+
+     gauge('API 调用',r.calls,100,18,'',r.secondPass?'同会话复核 '+fmt(r.secondPass.before)+' → '+fmt(r.calls)+' · '+note:note)+gauge('单次输入峰值',r.peakInput,250000,180000,'green','180K 交接')+
+     '<div><small>工具调用 / 返回</small><p><strong>'+fmt(r.tools)+' / '+fmt(r.toolResults)+'</strong></p><small>最近输入 '+fmt(r.lastInput)+'</small></div>'+
+     '<div><small>提交变更</small><p><strong>'+fmt(r.changed)+' 个文件</strong></p><small>未提交 '+fmt(r.dirtyCount)+' 个 · 越界 '+fmt(r.outside)+' 个'+(r.supplemented?' · 补充审计':'')+'</small></div>'+
+     task+audit(r)+(r.rulesVerified?'<div class="issue">AGENTS.md 与 SKILL.md 校验一致'+(r.handoffReminded?' · 已提醒补写交接':'')+'</div>':'')+(r.completion?'<div class="issue">DSH 任务判断 · '+esc(({complete:'已完成',continue:'需要接续',blocked:'受阻',uncertain:'证据不足',pending:'等待 DSH 读交接',unknown:'缺少可用交接正文',notStarted:'未启动'})[r.completion.state]||'待核验')+' '+esc(r.completion.reason||'')+'</div>':'')+(r.error?'<div class="issue">'+esc([r.error.stage,r.error.code,r.error.message,r.error.details].filter(Boolean).join(' · '))+'</div>':'')+(alerts.length?'<div class="issue">⚠ '+alerts.map(f=>esc(flags[f]||f)).join(' · ')+'</div>':'')+'</div>'
+ }).join('')||'通过插件启动任务后，这里会自动显示调用状态。'
+ for(const el of template.content.querySelectorAll('details')){
+    const existing=open.find(o=>o.dataset.ref===el.dataset.ref&&o.querySelector('b').textContent===el.querySelector('b').textContent)
+    if(existing)el.replaceWith(existing)
+ }
+ $('rows').replaceChildren(template.content)
+}
+let lastHistory=0,busy=false,again=false
+async function historyChart(){
+ try{
+   const {recent,measured}=await api('/recent')
+   const max=Math.max(50,...recent.map(r=>r.calls))
+   $('hist').textContent=recent.length+' 份记录 · '+recent.filter(r=>r.calls>=18).length+' 份达到 18 次 · '+recent.filter(r=>r.calls<18).length+' 份低于 18 次'
+   $('bars').innerHTML=recent.length?'<em style="bottom:'+18/max*100+'%"></em>'+recent.reverse().map((r,i)=>'<div class="col '+(r.calls<18?'low':'')+'" title="调用 '+fmt(r.calls)+' 次 · 工具 '+fmt(r.tools)+' 次 · 输入峰值 '+fmt(r.peakInput)+'" style="height:'+Math.max(1,r.calls/max*100)+'%"><b>'+fmt(r.calls)+'</b><small>'+(i+1)+'</small></div>').join(''):'暂无会话'
+   $('bars').querySelectorAll('.col').forEach((bar,i)=>{
+     const item=recent[i]
+     bar.tabIndex=0;bar.setAttribute('role','button');bar.setAttribute('aria-label','第 '+(i+1)+' 条，查看指令')
+     bar.onclick=()=>{
+       $('past').innerHTML=item.ref?promptBlock(item.ref,'会话指令 · '+date(item.at),fmt(item.calls)+' 次调用'):'该记录无指令引用'
+       const entry=$('past').querySelector('details')
+       if(entry)entry.open=true
+     }
+     bar.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();bar.click()}}
+   })
+   $('sample').textContent='虚线标记 18 次　·　'+clock(measured)+' 采样'
+   lastHistory=Date.now()
+ }catch{$('hist').textContent='历史数据暂不可用，请检查 Docker 和隔离区';$('bars').innerHTML='';$('sample').textContent=''}
+}
+async function refresh(force=false,snapshot=null){
+ if(busy){if(force)again=true;return}
+ busy=true
+ $('refresh').disabled=true
+ try{
+   const payload=snapshot||await api('/batches')
+   updateControls(payload)
+   const {batches,limit,occupied,preparations=[]}=payload
+   const phase={queued:'等待',source:'取源',workspace:'验证工作区',toolchain:'构建工具',complete:'已完成'}
+   const label={pending:'进行中',ready:'已就绪',failed:'已停止',unknown:'待核实'}
+   $('preparing').hidden=!preparations.length
+   $('sources').replaceChildren(...preparations.map(p=>{
+     const row=document.createElement('p')
+     const tools=p.tools?['CMake '+p.tools.cmake,'Ninja '+p.tools.ninja,'G++ '+p.tools.gpp].join(' / '):''
+     row.textContent=[date(p.at),p.requestedBuild?'取源与配置工具':'取源',p.revision,phase[p.stage],label[p.status],tools,p.error].filter(Boolean).join('　·　')
+     return row
+   }))
+   const id=$('picker').value
+   const selected=batches.find(b=>b.id===id)
+   let b=selected||batches[0]
+   const group=payload.groups?.find(g=>g.ids.includes(b?.id))
+   $('rollup').hidden=!group
+   if(group){
+     const a=group.report,t=a.tests
+     $('rollState').textContent=!a.closed?'监看中':a.eligible?'已核验':a.eligible===false?'需复核':'正在汇总'
+     $('rollState').className='badge '+(a.eligible?'ok':a.closed?'warn':'')
+     $('rollSummary').textContent=['目标 '+a.target,'已启动 '+a.started+' / '+a.total,'归档 '+a.verified,'失败 '+a.failed,'低于 18 次 '+a.below18,'限流 '+a.limited,'已释放 '+a.released].join('　·　')
+     $('rollTests').textContent=[group.ids.length+' 个批次',a.closed?'执行峰值 '+a.peak:'运行数按实时统计',a.collected?'合并 '+a.collected+' 项':'',t?'回归通过 '+t.passed+' / '+t.total+'，待办 '+t.todo:'',a.error||'',a.partial?'保留独立结果，未发布完整基线':'',a.published?'已更新隔离基线':''].filter(Boolean).join('　·　')
+   }
+   const options=[new Option('自动跟随最新批次',''),...batches.map(x=>new Option((x.layout?x.layout.groups+' 组并发 · ':x.progress?'第 '+x.progress.batch+' 批 · ':'')+x.project+' · '+date(x.start),x.id))]
+   if($('picker').length!==options.length||options.some((o,i)=>o.value!==$('picker').options[i]?.value)){
+     $('picker').replaceChildren(...options);$('picker').value=selected?.id||''
+   }
+   const catalog=force||Date.now()-lastCatalog>10000?workspaceList():null
+   const hist=force||Date.now()-lastHistory>48000?historyChart():null
+   if(hist)lastHistory=Date.now()
+   let data
+   if(group&&!selected){
+     const items=await Promise.all(group.ids.map(id=>api('/batch/'+id)))
+     const rows=items.flatMap((part,i)=>part.rows.map(row=>({...row,sourceBatch:group.ids[i]})))
+     const a=group.report
+     data={rows,measured:Math.max(...items.map(i=>i.measured)),telemetry:items.find(i=>i.telemetry)?.telemetry,
+       pause:items.find(i=>i.pause)?.pause,started:{executing:a.started},peaks:{executing:a.closed?a.peak:null}}
+     b={...b,state:!a.closed?'pending':a.eligible===false?'needs_review':b.state}
+   }else data=b?await api('/batch/'+b.id):{rows:[],measured:Date.now()}
+   if(!snapshot||lastBatch!==b?.id||lastData!==data.measured){render(b,data);lastBatch=b?.id;lastData=data.measured}
+   const offline=data.telemetry==='unavailable'
+    if(!snapshot)$('activeCount').textContent=batches.filter(x=>x.active).length>1?'运行 —':'运行 '+data.rows.filter(r=>(r.executorRunning||r.running)&&!r.sealed).length
+   $('live').textContent=offline?'●　采集异常':preparations.some(p=>p.status==='pending')?'●　正在准备工作区':batches.some(x=>x.active&&x.state==='pending')?'●　有活动批次':'●　当前空闲'
+   $('live').className='push'+(offline?' off':'')
+   $('stamp').textContent='批次采样 '+clock(data.measured)+'　·　检查 '+clock(Date.now())
+  $('error').textContent=offline?'隔离区统计暂不可用。当前仅显示本机派发记录。':data.pause?'批次冻结于 '+(data.pause.slot||'工作进程')+'：'+(flags[data.pause.reason]||data.pause.reason)+'；未启动槽位未重投。':''
+   void Promise.all([hist,catalog])
+ }catch{
+   $('live').textContent='●　连接中断';$('live').className='push off'
+   $('error').textContent='未能更新监控数据，已有数值可能过期。正在等待重新连接。'
+ }finally{
+   busy=false;$('refresh').disabled=false
+   if(again){again=false;refresh(true)}
+ }
+}
+$('picker').onchange=()=>refresh(true)
+$('refresh').onclick=()=>refresh(true)
+let timer,stream,lastBatch,lastData,current,dirtyLimit=false,saving=false
+let managing=false,chosen=null
+function updateAccounts(x){
+ if(!x.accounts)return
+ const active=x.accounts.find(a=>a.id===x.account)
+ if(!active)return
+ const locked=!!x.occupied||x.batches.some(b=>b.state==='pending')
+ $('who').textContent=active.name+' · '+(active.provider==='ws'?'WebSocket':'HTTP')
+ const signature=JSON.stringify(x.accounts)
+ if($('accounts').dataset.list!==signature){
+   $('accounts').replaceChildren(...x.accounts.map(a=>new Option(a.name+' · '+a.limit+' 并发',a.id)))
+   $('accounts').dataset.list=signature
+ }
+ $('accounts').value=chosen||x.account
+ $('accounts').disabled=managing
+ $('switchAccount').disabled=managing||locked||$('accounts').value===x.account
+ $('switchAccount').title=locked?'运行中或有排队批次，暂不能切换':''
+ $('saveAccount').disabled=managing
+ if(!$('accountLimit').length)$('accountLimit').replaceChildren(...x.levels.map(n=>new Option(n,n)))
+ if(locked&&chosen&&!managing)$('accountNote').textContent='请等待运行中和排队的批次结束，再切换账号。'
+}
+async function accountPost(url,payload){
+ const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Pirten-View':'1'},body:JSON.stringify(payload)})
+ if(!r.ok)throw Error()
+ return r.json()
+}
+$('accounts').onchange=()=>{
+ chosen=$('accounts').value
+ $('accountNote').textContent='切换后，后续任务使用新账号。当前没有执行任何切换。'
+ updateAccounts(current)
+}
+$('importToggle').onclick=()=>{
+ const form=$('profileForm')
+ form.hidden=!form.hidden
+ $('importToggle').setAttribute('aria-expanded',String(!form.hidden))
+ if(form.hidden)$('scriptFile').value=''
+}
+$('switchAccount').onclick=async()=>{
+ if(!chosen||managing||!current)return
+ const to=current.accounts.find(a=>a.id===chosen)
+ if(!to||!confirm('切换至「'+to.name+'」并恢复 '+to.limit+' 并发？旧账号的未启动计划将无法使用新账号执行。'))return
+ managing=true; updateAccounts(current)
+ try{
+   await accountPost('/account-switch',{id:chosen,rev:current.rev})
+   chosen=null;dirtyLimit=false
+   $('accountNote').textContent='已切换至 '+to.name+'。没有自动派发任务。'
+ }catch{$('accountNote').textContent='未切换。请检查是否有活动批次或其他页面已更新设置。'}
+ finally{managing=false;updateAccounts(current);refresh(true)}
+}
+$('saveAccount').onclick=async()=>{
+ const f=$('scriptFile').files[0],name=$('accountName').value.trim(),limit=Number($('accountLimit').value)
+ const note=$('accountNote')
+ if(!current||managing)return
+ if(!f||!/[.]sh$/i.test(f.name)||f.size>131072||!f.size||!name){note.textContent='请选择不超过 128 KB 的 .sh 文件，并填写账号备注。';return}
+ managing=true;updateAccounts(current);note.textContent='正在本机解析并加密…'
+ try{
+  const result=await accountPost('/account-import',{name,limit,rev:current.rev,script:await f.text()})
+  chosen=result.id
+  note.textContent=(result.duplicate?'已找到相同账号，未重复保存。':'已加密保存。')+'当前账号未变，可从列表选择后切换。'
+  $('profileForm').hidden=true;$('importToggle').setAttribute('aria-expanded','false');$('accountName').value=''
+ }catch{note.textContent='导入失败。请核对脚本格式、备注是否重复、配置版本和本机加密状态。'}
+ finally{$('scriptFile').value='';managing=false;updateAccounts(current);refresh(true)}
+}
+function updateControls(x){
+ if(current&&x.rev<current.rev)return
+ if('bindings' in x){
+   const b=x.bindings
+   $('bindings').textContent=b?'自动绑定 '+b.bound+' / '+b.total+' 个工作区 · '+b.sessions+' 个已登记会话'+(b.failed?' · '+b.failed+' 个待重试':''):'等待 DSH 登记工作区'
+ }
+ if(current&&current.account!==x.account){dirtyLimit=false;chosen=null}
+ current=x
+ updateAccounts(x)
+ if(!$('limit').options.length)$('limit').replaceChildren(...x.levels.map(n=>new Option(n,n)))
+ for(const o of $('limit').options)o.disabled=x.account==='developer'&&Number(o.value)>2
+ if(!dirtyLimit)$('limit').value=x.limit
+ $('limit').disabled=saving
+ $('apply').disabled=saving||Number($('limit').value)===x.limit
+ $('used').textContent='占用 '+x.occupied+' / '+x.limit
+ if('running' in x)$('activeCount').textContent='运行 '+fmt(x.running)
+ $('waiting').textContent='等待 '+fmt(x.queued)
+ if(x.occupied>x.limit)$('message').textContent='正在降档，现有任务继续，名额降至上限以下后再启动新任务。'
+}
+$('limit').onchange=()=>{
+ dirtyLimit=true
+ $('apply').disabled=Number($('limit').value)===current.limit
+ $('message').textContent='当前上限 '+current.limit+'，选中 '+$('limit').value+'。更新不会增加已授权的任务数量。'
+}
+$('apply').onclick=async()=>{
+ const limit=Number($('limit').value),rev=current.rev
+ const higher=limit>current.confirmed
+ if(higher&&!confirm('此前确认的账户额度为 '+current.confirmed+' 并发。请先核实平台已允许 '+limit+' 并发。确认已获此额度并更新？'))return
+ saving=true;updateControls(current)
+ try{
+  const r=await fetch('/limit',{method:'POST',headers:{'Content-Type':'application/json','X-Pirten-View':'1'},body:JSON.stringify({limit,rev,confirmQuota:higher?limit:undefined})})
+  if(!r.ok)throw Error()
+  const next=await r.json()
+  dirtyLimit=false
+  updateControls({...current,...next})
+  $('message').textContent=current.occupied>limit?'上限已降低。等待运行中任务自然结束。':'已保存全局上限 '+limit+'，所有对话共享，不会自动创建任务。'
+ }catch{$('message').textContent='设置未保存。其他页面可能已更新，请核对当前上限后重试。';dirtyLimit=false}
+ finally{saving=false;updateControls(current);refresh(true)}
+}
+function schedule(){
+ stream?.close()
+ clearInterval(timer)
+ if($('timer').value==='live'){
+   $('pulse').textContent='正在连接'
+   stream=new EventSource('/events')
+   stream.onmessage=e=>{
+     const frame=JSON.parse(e.data)
+     $('pulse').textContent='● 实时 '+clock(frame.at)
+     updateControls(frame)
+     refresh(false,frame)
+   }
+   stream.onerror=()=>$('pulse').textContent='重新连接中'
+   stream.addEventListener('unavailable',()=>$('pulse').textContent='采集异常')
+   return
+ }
+ $('pulse').textContent=$('timer').value==='0'?'已暂停':'定时刷新'
+
+ clearInterval(timer)
+ const seconds=Number($('timer').value)
+ if(seconds)timer=setInterval(()=>refresh(),seconds*1000)
+}
+const saved=localStorage.getItem('pirten-refresh')
+if(['live','5','10','30','60','0'].includes(saved))$('timer').value=saved
+$('timer').onchange=()=>{
+ localStorage.setItem('pirten-refresh',$('timer').value)
+ schedule()
+ if($('timer').value!=='0')refresh()
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('timer').value!=='0')refresh()})
+schedule()
+refresh()

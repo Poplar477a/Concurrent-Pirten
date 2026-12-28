@@ -1,0 +1,831 @@
+import {unsafe} from './core.mjs'
+import {draftProof} from './draft.mjs'
+import {selection,checkRecoveryRequest,describeRecovery} from './recovery.mjs'
+import {rustAcceptance} from './rust-acceptance.mjs'
+import {publicationChain,compareChain,touches,stale,replan} from './baseline.mjs'
+import {seriesPolicy,requireSettled,continuedRequest,makeBatch,progressView} from './continuity.mjs'
+import {offlineEvidence} from './verification.mjs'
+import {assessmentPlan,needsAssessment,completionCounts,reviewRows,handoffPage} from './handoff.mjs'
+import {capacity,groupLayout,reviews,preflight,evidence,diagnosis,planNext,overview,snapshotView} from './mediation.mjs'
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {homedir} from 'node:os'
+import {createHash,randomUUID} from 'node:crypto'
+import {setTimeout as sleep} from 'node:timers/promises'
+import {wave,compile,digest,start,status,bindAccount,registered} from './core.mjs'
+import {savePlan,loadPlan,inspect,docker,vault,catalog,input} from './isolation.mjs'
+import {collectAudited,runAcceptance} from './acceptance.mjs'
+import {dispatchInquiry,stagedPlugin} from './parallel-intent.mjs'
+import {requestIntent,stageDecision} from './intent.mjs'
+import {launchSource,readSync,showSync} from './source-job.mjs'
+import {fault,fail,redact} from './safety.mjs'
+import {policy} from './limits.mjs'
+import {cooldown,removeVerified} from './lifecycle.mjs'
+import {finishPending} from './unstarted.mjs'
+import {continueIntent,sourcesFor,nextJobs} from './inherit.mjs'
+import {rampRequest,rampView,stageWork,audited} from './ramp.mjs'
+import {stress,checkSize} from './stress.mjs'
+import {checks,seed} from './selfcheck.mjs'
+const state=join(homedir(),'.dsh/state/pirten')
+const hash=s=>createHash('sha256').update(s).digest('hex')
+const read=f=>JSON.parse(fs.readFileSync(f,'utf8'))
+function save(file,data){
+ const tmp=file+'.'+randomUUID()
+ fs.writeFileSync(tmp,JSON.stringify(data),{flag:'wx'})
+ fs.renameSync(tmp,file)
+}
+const code=fs.readFileSync(new URL('./zone.py',import.meta.url),'utf8')
+async function zone(op,r,src={}){
+ return JSON.parse(await docker('exec',await inspect(vault),'python3','-I','-B','-c',code,op,r.workspace,r.session,r.project,src.source||'',src.head||r.head||''))
+}
+const taskRules='请先核对现有源码、测试入口与实际依赖，再依据任务逐项验证。只在列出的独占文件中新增或修改，保持相邻模块的既有公开接口和默认行为。使用本地可用的工具完成正常路径、边界条件与异常输入的离线验证。记录具体测试命令和实际结果，说明未验证事项。出现与授权范围冲突的情况立即停止。完成时核对改动文件，确保没有临时产物或无关修改，通过验证后仅提交指定文件并汇报结论。'
+export function planTasks(project,jobs){
+ const w=wave.parse({project,parallel:jobs.length,tasks:jobs.map(({task,files,acceptance},i)=>{
+ if(typeof task!=='string'||task.trim().length<10)fail('TASK_REQUIRED','任务缺少具体目标')
+ if(/[\w.+-]+@[\w.-]+\.\w+|\b1[3-9]\d{9}\b|\b[\w-]{48,}\b/.test(task+acceptance))fail('PRIVACY','请先移除潜在个人信息或长标识')
+ return {slot:'task'+(i+1),estimated_turns:24,owned_files:files,task:task+'\n'+taskRules,acceptance}
+ })})
+ compile(w)
+ return w
+}
+const denied=/(?:无需执行|不能执行|不必|不需要|勿|别做|终止|不派发|不调用|不运行|不执行|别执行|不测试|不开发|不修改|不改动|不写入|只问|仅询问|不授权|先停|不要|不许|取消|暂缓|先别|停止|禁止|暂不|不再|不得|别再|不用|无需|不允许|不确认|不同意|先不|拒绝|只(?:做|需要)?分析|仅讨论|do not|don't|cancel)/i
+export function authorize(action,request,turn,r,n){
+ if(['check','review','develop'].includes(action)&&/(?:command[ -]?code|不(?:要|用|走|允许|调用|使用)?\s*pirten)/i.test(request))fail('PROVIDER_CONFLICT','隔离工作仅使用 Pirten，不自动切换或代投其他平台')
+ if(['check','review','develop'].includes(action)&&(dispatchInquiry(request)||/(?:只|仅|先)(?:做|给|到|要|看|进行|输出|制定|提供|列出)?(?:派发|分工|拆分|任务|开发|复核)?(?:预检|方案|计划|规划|分工|拆分)|(?:不|勿|别)(?:要|再)?(?:派发|下发|重派|开工|启动|跑代理)|dry[ -]?run/i.test(request)))fail('STATUS_ONLY','本轮未授权启动新工作','只核对已有进度或直接回答')
+ if(['review','develop'].includes(action)){
+   if(/^\s*(?:继续|好的?|接着|继续执行|继续推进|下一步|可以)[。！!\s]*$/u.test(request)&&!r.blank)fail('STATUS_ONLY','本轮仅接续已有进度','直接读取已有准备和审计状态，不启动额外任务')
+   if(/(?:工作区|隔离区|准备结果|构建工具|编译环境|取源|拉取|同步).{0,16}(?:状态|情况|正常|创建|就绪|准备好|完成|成功|可用)|(?:检查|确认|看看|查询|查看|只查).{0,12}(?:工作区|隔离区|准备结果|已有记录)/.test(request))fail('STATUS_ONLY','仅检查已有工作','使用 pirten_workspace 或 pirten_status，不重新取源或派发')
+ }
+ if(action==='check'&&n===32&&!/(压测|压力测试|并发回归|并发测试)/.test(request))fail('CHECK_SCOPE','需要明确的并发测试要求')
+ if(!request.trim()||denied.test(action==='review'?request.replace(/(?:请勿|不要|不得|禁止|不)(?:修改|写入|改动|改|开发)(?:业务)?(?:文件|代码|源码)?/g,'只读'):request))fail('NO_AUTHORITY','当前用户意图未授权此操作','仅分析需求或查询状态')
+ if(action==='check'&&(!/(运行|执行|启动|进行|开始|并发|测试一下|请测试|跑)/i.test(request)||!/(测试|压测|验证|回归|test)/i.test(request)||!/(插件|plugin)/i.test(request)||/(如何|怎么|示例|假设|举例|上次|状态|进度)/.test(request)))fail('CHECK_NOT_REQUESTED','需要明确的插件测试要求')
+ if(action==='review'&&(!/(检查|分析|验证|支持|评估|排查|实现|定位|复核|审查|review|investigate)/i.test(request)||/(举例|例如|比如|进度|状态|上次|历史|演示|规则讨论|怎么使用|禁止派发|不派发|不执行|不调用)/.test(request)))fail('NOT_REVIEW','本轮没有明确复核意图')
+ if(action==='sync'&&!requestIntent({request},r).source)fail('NO_SOURCE_REQUEST','本轮没有明确的 MAA 取源要求')
+ if(action==='recycle'&&(!r.preview||turn!==r.preview+1||!/^\s*(?:确认|同意|可以|请回收|请清理|回收|清理)(?:本次|当前|工作区|副本|回收|清理|容器|会话|的|并|[。！! ，,])*$/u.test(request)))fail('PREVIEW_REQUIRED','需先预览，再单独确认回收')
+ if(action==='develop'){
+   if(/复核|审查|实现路径|实现方法/.test(request)&&!/(?:并|同时|然后|再|直接)(?:进行)?(?:修复|修改|开发|编写|实现代码)/.test(request))fail('REVIEW_ONLY','复核仅允许独立审计报告，请按问题拆分 topics')
+   if(r.blank){
+    if(!r.proposal||turn!==r.proposal.turn+1||/(但|修改|改为|改成|不过|等一下|先等等|不做|只做)/.test(request)||!/^\s*(?:确认|同意|批准|可以|按方案|开始|执行|好的?|yes|approved)/i.test(request))fail('CONFIRM_REQUIRED','先分析新项目需求，下一轮由用户主动确认方案')
+   }else if(!/(修改|开发|重写|修复|实现|添加|加入|补充|编写|推进|执行|继续|落地|完成|implement|fix|build)/i.test(request)||/(研究|方案|评估|如何|怎么|只读|仅检查|仅分析|只检查|只分析)/.test(request)||/(检查|分析|排查)/.test(request)&&!/(?:并|然后|同时|直接|再|顺手|顺便|以及|并且)(?:进行)?(?:修复|修改|实施|实现|解决|开发|添加|加入)|(?:修复|修改|实现).{0,20}并(?:检查|分析|排查)/.test(request))fail('REVIEW_ONLY','需求仅支持复核或需要确认修改意图')
+ }
+ if(['develop','review'].includes(action)&&n>capacity(request,r.blank)){
+   fail('FANOUT','超过本轮任务预算','合并重复范围并按自然边界减少任务数')
+ }
+}
+export function countJobs(jobs){
+ const count=f=>jobs.filter(f).length
+ return {total:jobs.length,executing:count(m=>m.running===true),withCalls:count(m=>m.calls>0),
+  committed:count(m=>m.commitCount>0),verified:count(m=>m.gitAudit==='verified'),
+  archived:count(m=>m.archived),released:count(m=>m.released),rateLimited:count(m=>m.providerDenied===429),
+  failed:count(m=>m.exit>0||m.gitAudit==='review'||m.phase==='prepare_failed'||m.phase==='failed'),
+  incomplete:count(m=>m.exit==null&&!m.notStarted),notStarted:count(m=>m.notStarted),
+  unknown:count(m=>m.phase==='unknown'),below18Finished:count(m=>m.exit!=null&&m.calls<18)}
+}
+function extras(r){return [...(r.extensions||[]),...(r.supplement?[r.supplement]:[])]}
+function batchFor(r,slot){return extras(r).find(p=>p.slots.includes(slot))?.id||r.id}
+async function summary(r){
+ if(!r.id)return {status:'idle'}
+ if(!registered(r.id))fail('BATCH_GONE','本会话任务记录已归档或不可用','保留当前基线，不自动重新派发')
+ const s=await status(r.id)
+ for(const extra of extras(r)){
+  const sub=await status(extra.id)
+  for(const slot of extra.slots){
+   if(!sub.slots?.[slot])fail('RECOVERY_UNKNOWN','进度暂不可用')
+   s.slots[slot]=sub.slots[slot]
+   s.results=s.results.filter(m=>m.slot!==slot).concat(sub.results.filter(m=>m.slot===slot))
+  }
+  if(extra.extension){
+    s.pause??=sub.pause
+    s.error??=sub.error
+    if(sub.status!=='finished'&&sub.status!=='pending')s.status=sub.status
+    else if(sub.status==='pending'&&s.status==='finished')s.status='pending'
+    s.peaks={first:s.peaks,additional:sub.peaks}
+  }else{
+    s.peaks={first:s.peaks,additional:sub.peaks}
+    s.pause=sub.pause
+    s.error??=sub.error
+    if(sub.status==='pending')s.status='pending'
+    else if(sub.status==='finished'&&Object.values(s.slots).every(m=>m.gitAudit==='verified'&&m.archived))s.status='finished'
+  }
+  if(!extra.extension&&!sub.pause&&s.status==='finished')s.pause=null
+  if(sub.telemetry)s.telemetry=sub.telemetry
+ }
+ const jobs=Object.entries(s.slots||{}).map(([slot,m])=>({slot,...m,exit:s.results.find(x=>x.slot===slot)?.exit}))
+ for(const m of jobs)if(m.note)Object.defineProperty(m,'note',{enumerable:false})
+ const length={minimum:18,wrap:60,handoff:68,withinTarget:jobs.filter(m=>m.lengthState==='ready').length,short:jobs.filter(m=>m.lengthState==='short').length,unknown:jobs.filter(m=>m.lengthState==='unknown').length,budgetWarnings:jobs.filter(m=>['handoff','limit'].includes(m.lengthState)).length}
+ const completion=completionCounts(jobs)
+ const assessment=assessmentPlan(jobs,s.status)
+ const verification=offlineEvidence(state,r,jobs,batchFor)
+ if(verification&&assessment.next==='report')assessment.guidance+=' 已有此版本离线复测数据，使用 verification 直接回答产物与测试问题，无需逐文件重复搜索。'
+ const result={status:s.status,...(r.layout?{layout:r.layout}:{}),completion,assessment,verification,completionBasis:'执行状态与长度仅用于调度。按交接正文逐项判定交付。unknown 为缺少有效正文，不能据此认定完成。',length,counts:countJobs(jobs),jobs,peaks:s.peaks,pause:s.pause,error:s.error,telemetry:s.telemetry}
+ const recovery=describeRecovery(r,result)
+ if(recovery)result.recovery=recovery
+ if(length.short)result.shortCallNotice='存在未满 18 次的会话。保留真实交付和中断草稿，暂停扩容，主智能体核验交接，不以调用数替代验收。'
+ if(r.repairOf)result.recoveredItems=r.repairedItems
+ if(r.ramp)result.parallel={...rampView(r,result),pluginTest:!!r.test}
+ return result
+}
+async function verifiedPlan(r,id=r.id){
+ const info=await loadPlan(id)
+ if(digest(info.w,info.head,info.scope)!==id||info.head!==r.head||info.w.project!==r.project||!!info.scope.test!==!!r.test)fail('AUDIT_MISMATCH','任务归属不一致')
+ return info
+}
+// Runs inside the workspace mutex both for previews and actual launches.
+export async function checkWriters(dir,r,files,lookup=verifiedPlan,root=state){
+ for(const name of fs.readdirSync(dir)){
+   if(!/^[a-f0-9]{64}\.json$/.test(name)||name===r.session+'.json')continue
+   const other=read(join(dir,name))
+   if(other.workspace!==r.workspace||other.session+'.json'!==name||other.review||other.test||other.recycled||other.published||!other.id)continue
+   for(const id of [other.id,...extras(other).map(x=>x.id)]){
+     if(!/^[0-9a-f]{64}$/.test(id)||!fs.existsSync(join(root,id))||fs.existsSync(join(root,id,'outcome.json')))continue
+     const plan=await lookup(other,id)
+     const owned=plan.w.tasks.flatMap(t=>t.owned_files)
+     const index=files.findIndex(f=>touches(owned,[f]))
+     if(index!==-1)fail('WORKSPACE_BUSY','另一个会话正在修改 '+files[index],'主智能体改派独立文件，或等当前任务交接后核对最新基线重新预检')
+   }
+ }
+}
+async function combineAudited(r,s,partial=false){
+ const plans=new Map([[r.id,await verifiedPlan(r)]])
+ for(const add of extras(r).filter(x=>x.extension))plans.set(add.id,await verifiedPlan(r,add.id))
+ if(r.supplement&&!r.test){
+   const first=plans.get(r.id),extra=await verifiedPlan(r,r.supplement.id)
+   const replaced=new Set(r.supplement.slots)
+   const expected=first.w.tasks.filter(t=>replaced.has(t.slot))
+   if(extra.scope.recoveryOf!==r.id||extra.scope.account!==first.scope.account||extra.scope.provider!==first.scope.provider||
+      expected.length!==replaced.size||JSON.stringify(expected)!==JSON.stringify(extra.w.tasks))fail('AUDIT_MISMATCH','续接清单无法核验')
+   plans.set(r.id,{...first,w:{...first.w,tasks:first.w.tasks.filter(t=>!replaced.has(t.slot))}})
+   plans.set(r.supplement.id,extra)
+ }
+ const bundle=collectAudited(s,plans,partial)
+ const merge=fs.readFileSync(new URL('./combine.py',import.meta.url),'utf8')
+ const next=JSON.parse(await input(['exec','-i',await inspect(vault),'python3','-I','-B','-c',merge,r.id,r.project,r.head,...(partial?['--partial']:[])],JSON.stringify(bundle)))
+ return {next,bundle}
+}
+function receiptKey(r){return hash([r.id,...extras(r).map(b=>b.id)].join('/'))}
+async function acceptStage(r,s,file){
+ if(!r.ramp||!r.id||s.status==='pending'||s.telemetry==='unavailable'||s.jobs?.some(needsAssessment))return
+ if([r.id,...extras(r).map(b=>b.id)].some(id=>!fs.existsSync(join(state,id,'outcome.json'))))return
+ const key=receiptKey(r)
+ if(r.inspection?.key===key)return r.inspection
+ const partial=!audited(s,r.ramp.count)
+ if(!s.jobs.some(job=>job.archived))return
+ let inspection
+ try{
+   const {next,bundle}=await combineAudited(r,s,partial)
+   const regression=r.test?await runAcceptance(next,bundle):undefined
+   inspection={key,partial,accepted:bundle.length,head:next.head.slice(0,12),regression,
+     eligible:!partial&&(!r.test||regression.passed)}
+   r.verifiedCandidate=next
+ }catch(e){
+   inspection={key,partial,eligible:false,error:fault(e,'combined_verification')}
+ }
+ r.inspection=inspection
+ save(file,r)
+ return inspection
+}
+async function publish(r,dir,file){
+ if(!r.id||r.published||r.test||r.review||r.recycled||r.ramp?.stage==='pilot')return
+ if(r.ramp&&(!r.inspection?.eligible||r.inspection.key!==receiptKey(r)))return
+ const s=await summary(r)
+ if(!audited(s,s.jobs?.length)||s.jobs.some(needsAssessment))return
+ const dest=join(dir,'baseline.json')
+ if(fs.existsSync(dest)&&read(dest).head!==(r.originHead||r.head)){
+   r.diverged=true;save(file,r);return
+ }
+ const {next,bundle}=await combineAudited(r,s)
+ if(r.repairOf&&r.maa&&r.kit&&bundle.every(b=>b.files.every(f=>/^src\/Rust\/inference_trial\/[a-z0-9_]+\.rs$/.test(f)))){
+   r.repairTests=await verifyTrial(r,next,bundle)
+ }
+ if(r.kit)next.kit=r.kit
+ save(dest,next)
+ r.published=true;r.next=next;save(file,r)
+}
+async function staged(ctx,r,dir){
+ const active=policy()
+ return stageWork(ctx,r,{
+   ...active,summary,load:async(owner,id)=>{
+     const plan=await verifiedPlan(owner,id)
+     if(plan.scope.channel!=='pirten')fail('PLATFORM_CHANGED','旧平台任务仅保留查询，不自动跨平台续投')
+     return plan
+   },merge:async(owner,s)=>{
+     const checked=await acceptStage(owner,s,join(dir,owner.session+'.json'))
+     if(!checked?.eligible)fail('PILOT_REGRESSION','试跑的合并或回归未通过，保留成果，未启动下一批')
+     return (await combineAudited(owner,s)).next
+   },
+   jobs:(stage,offset,max)=>r.test?(stage==='pilot'?checks:stress).slice(offset,offset+max):ctx.args?.tasks,
+   plan:planTasks,compile,
+   open:async(owner,source)=>{
+     if((await zone('open',owner,source)).head!==source.head)fail('BASE_CHANGED','试跑合并基线发生变化')
+     owner.originHead=r.head
+   },
+   submit:async(w,owner,phase)=>{
+     const scope=bindAccount({native:true,...(owner.kit?{kit:owner.kit}:{}),test:!!owner.test,mode:'implement',
+       maxTasks:w.tasks.length,phase:{...phase,workspace:owner.workspace,session:owner.session},fingerprint:hash(ctx.workspace+ctx.session+ctx.turn+ctx.request)})
+     if(active.account!==scope.account||scope.provider!==active.provider)fail('ACCOUNT_CHANGED','账号已经变更')
+     const wait=cooldown(state,scope.account)
+     if(wait)throw Object.assign(Error('账号限流等待中'),{status:429,retryAfter:Math.ceil(wait/1000)})
+     const id=digest(w,owner.head,scope)
+     await savePlan(id,{w,head:owner.head,scope,until:Date.now()+900000})
+     await start(w,owner.head,id,scope)
+     return {id}
+   },
+   save:owner=>save(join(dir,owner.session+'.json'),owner)
+ })
+}
+async function open(ctx,dir,file){
+ const {workspace,session,request}=ctx
+ const r={workspace,session,project:'zone-'+session.slice(0,28)}
+ const base=join(dir,'baseline.json')
+ for(const name of fs.readdirSync(dir).filter(x=>/^[a-f0-9]{64}\.json$/.test(x))){
+  const f=join(dir,name),old=read(f)
+  if(old.workspace===workspace&&old.id&&registered(old.id)&&fs.existsSync(join(state,old.id,'outcome.json')))await publish(old,dir,f)
+ }
+ let src=fs.existsSync(base)?read(base):null
+ if(src&&/从零|新建独立|全新项目/.test(request))fail('PROJECT_EXISTS','该工作区已有项目，请为新项目单独创建工作区')
+ if((!src||/上游|官方|原版|最新|当前/.test(request))&&!/此前|旧版|之前的改动|之前的实现/.test(request)&&fs.existsSync(join(dir,'upstream.json')))src=read(join(dir,'upstream.json'))
+ if(!src&&!/(从零|新建|空白)/.test(request)){
+  const available=(await catalog()).filter(p=>p.valid&&p.clean&&!p.project.startsWith('zone-'))
+  const official=available.filter(p=>/^maa-npu-[a-f0-9]{12}$/.test(p.project))
+  const isMAA=requestIntent(ctx).maa
+  if(isMAA&&official.length!==1)fail('NEED_SOURCE','尚未选定可核验的官方源码','仅在用户明确要求同步后调用 pirten_sync，不得猜测旧基线')
+  const chosen=isMAA?official[0]:available.find(p=>request.includes(p.project))
+  if(chosen)src={source:'/workspace/'+chosen.project,head:chosen.head}
+ }
+ r.maa=!!(src&&(/^\/workspace\/maa-/.test(src.source)||fs.existsSync(join(dir,'isolated-maa.json'))))
+ if(r.maa)save(join(dir,'isolated-maa.json'),{workspace})
+ if(src?.kit)r.kit=src.kit
+ r.blank=!src
+ r.head=(await zone('open',r,src||{})).head
+ if(src&&!fs.existsSync(base))save(base,src)
+ save(file,r)
+ return r
+}
+// The source job belongs to this DSH conversation. A downstream model job has a separate ledger.
+export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone=zone){
+ const {workspace,session,turn,action}=ctx
+ const marker=join(dir,'isolated-maa.json'),base=join(dir,'baseline.json')
+ const bound=fs.existsSync(marker)||fs.existsSync(base)&&/^\/workspace\/maa-/.test(read(base).source)
+ const sync=readSync(dir,r)
+ const record={...r,sync}
+ const intent=requestIntent(ctx,record,bound)
+ const decision=stageDecision(action,ctx,record,bound)
+ if(decision==='NO_SOURCE_REQUEST')fail(decision,'本轮未授权获取 MAA 官方源码','无需重复询问，不调用宿主工具')
+ if(decision==='SYNC'){
+   if(r?.recycled)fail('RECYCLED','本次工作区已回收')
+   const owner=r||{workspace,session,project:'zone-'+session.slice(0,28),sourceOnly:true}
+   owner.maa=true
+   save(marker,{workspace})
+   return launch(dir,file,owner,turn,intent.setup)
+ }
+ if(sync&&['pending','unknown'].includes(sync.state))return showSync(sync)
+ if(decision==='PREPARE_FIRST'||action==='workspace'&&intent.preparing&&sync?.turn!==turn){
+   return {ok:action==='workspace',status:'source_required',kind:'existing',bound:false,git:false,
+     next:'先用 pirten_sync 取源并准备所需工具。不能提前复核、开发或使用旧快照'}
+ }
+ if(!sync)return null
+ const view=showSync(sync)
+ if(decision==='CACHED'||sync.state!=='ready')return view
+ if(decision==='PREPARATION_ONLY'||decision==='BUILD_UNAVAILABLE'){
+   return {...view,ok:false,error:fault({code:decision,message:'本轮只准备源码与工具，未授权研究或修改代码',next:'汇报准备结果，到此停止'},action)}
+ }
+ if(!/^[a-f0-9]{40}$/.test(sync.head)||sync.bound!==hash('sync:'+session+':'+sync.head))fail('SOURCE_OWNER','取源副本归属不一致')
+ const sid=sync.bound,child=join(dir,sid+'.json')
+ if(ctx.maintenance&&!fs.existsSync(child))fail('TARGET_NOT_FOUND','指定对话尚无隔离任务')
+ const zoneRecord=fs.existsSync(child)?read(child):{workspace,session:sid,project:'zone-'+sid.slice(0,28),head:sync.head,blank:false,maa:true}
+ if(zoneRecord.head!==sync.head||zoneRecord.workspace!==workspace||zoneRecord.session!==sid)fail('SOURCE_OWNER','隔离基线不匹配')
+ if(sync.build?.kit)zoneRecord.kit=sync.build.kit
+ if(!ctx.maintenance)save(child,zoneRecord)
+ if(['status','result'].includes(action)&&!zoneRecord.id){
+   if(zoneRecord.recycled)return {...view,status:'recycled'}
+   const proof=await inspectZone('inspect',zoneRecord)
+   if(proof.head!==zoneRecord.head)fail('BASE_CHANGED','已准备的源码副本基线发生变化')
+   return {...view,bound:true,git:true}
+ }
+ if(action==='check'||action==='propose')fail('SOURCE_BOUND','该对话已绑定现有源码')
+ const result=await handle({...ctx,session:sid,fromSource:true},dir,child)
+ return action==='workspace'?{...result,preparation:view}:result
+}
+// A JSON tool call cannot manufacture this capability. Recheck under the workspace lock.
+const batchStep=Symbol('verified batch')
+const newRecord=Symbol('unlinked child')
+const verifiedBase=Symbol('workspace tip')
+async function latest(r,dir){
+ const head=r.published?r.next.head:r.head
+ const file=join(dir,'baseline.json')
+ const current={head,owner:r,changes:[]}
+ if(r.blank||r.test||r.ramp||r.recycled||r.diverged)return current
+ if(!fs.existsSync(file)){
+   if(r.published)stale()
+   return current
+ }
+ const tip=read(file)
+ if(tip.head===head)return current
+ const records=fs.readdirSync(dir).filter(f=>/^[0-9a-f]{64}\.json$/.test(f))
+   .map(f=>{const m=read(join(dir,f));return f===m.session+'.json'?m:null})
+ const chain=publicationChain(r,tip,records)
+ for(const m of chain){
+   const s=await summary(m)
+   const info=await verifiedPlan(m)
+   if(m.partial)selection(m,s,info)
+   else requireSettled(m,s,m.next.head)
+   if(info.w.tasks.length!==s.jobs.length)stale()
+ }
+ let changes
+ try{changes=await compareChain(chain)}
+ catch(cause){throw Object.assign(Error('无法核实最新 Git 合并链'),{code:'STALE_BASE',cause,next:'保留成果，核查 Git 归属与快照，禁止从旧基线派发'})}
+ const owner=chain.at(-1)
+ return {head:tip.head,owner,from:owner.next,changes,advanced:true}
+}
+const previewKey=(ctx,tasks)=>hash(JSON.stringify([ctx.session,ctx.turn,ctx.request,
+  tasks.map(t=>[t?.task,t?.files,t?.acceptance])]))
+function checkPreview(ctx,file,base){
+ const tasks=ctx.args?.tasks
+ if(!Array.isArray(tasks))return false
+ const receipt=fs.existsSync(file+'.preview')?read(file+'.preview'):null
+ const match=receipt?.key===previewKey(ctx,tasks)
+ if(ctx.fromPlan&&!match)fail('PLAN_REQUIRED','本轮预检与待派任务不匹配','请重新预检当前剩余工作')
+ const affected=tasks.some(t=>Array.isArray(t?.files)&&t.files.every(f=>typeof f==='string')&&touches(base.changes,t.files))
+ if(match){
+   const active=policy()
+   if(receipt.account!==active.account||receipt.provider!==active.provider)fail('ACCOUNT_CHANGED','预检后账号已改变，未启动任务')
+   if(receipt.head===base.head)return true
+   // The preview may predate a different version than the last published batch.
+   if(receipt.head!==base.origin||affected)replan(base.changes,tasks)
+ }
+ if(affected)replan(base.changes,tasks)
+ return false
+}
+async function verifyTrial(r,next,bundle){
+ const result=await rustAcceptance({...r,next},bundle.flatMap(t=>t.files))
+ if(!result.ok)throw Object.assign(Error('候选版本的独立测试或联合编译未通过，保留原基线'),{
+    code:'RECOVERY_TEST_FAILED',detail:JSON.stringify({failed:result.failed,integration:result.integration}),
+    next:'检查失败模块及兼容性，不派发、不推进版本'})
+ return {ok:true,modules:result.files,passed:result.passed,combined:result.integration.passed,revision:result.head}
+}
+const repair=Symbol('verified interrupted slots')
+async function recoveryFlow(ctx,r,dir,file,mode){
+ if(!r?.id)fail('NO_RECOVERY','本会话没有需要恢复的任务')
+ const s=await summary(r)
+ if(mode==='inspect'&&!s.recovery)return {...s,dispatched:false,next:'当前没有可恢复的响应流中断'}
+ const plan=await verifiedPlan(r)
+ const selected=selection(r,s,plan)
+ const {accepted,failed,key,pending,files}=selected
+ const drafts={}
+ for(const [i,t] of pending.entries()){
+   if(selected.drafts.includes(t.slot))drafts['task'+(i+1)]=await draftProof(r,t,s.jobs.find(m=>m.slot===t.slot),unsafe)
+ }
+ const tasks=pending.map(t=>{
+   const suffix='\n'+taskRules
+   if(!t.task.endsWith(suffix))fail('RECOVERY_SCOPE','无法还原原始任务书')
+   const extra=selected.drafts.includes(t.slot)?'\n接续本项因传输中断保留的未提交草稿。启动前已按独占路径、原始 Git 版本和摘要校验并还原。先核对 git diff，把草稿作为未验收代码继续完成原任务。不得丢弃原有工作，完成缺失的边界测试、实际验证并提交。':''
+   return {task:t.task.slice(0,-suffix.length)+extra,files:t.owned_files,acceptance:t.acceptance}
+ })
+ const baseFile=join(dir,'baseline.json')
+ const current=()=>fs.existsSync(baseFile)?read(baseFile).head:null
+ const active=policy()
+ const view={drafts:selected.drafts.length,accepted:accepted.length,merged:r.partial?.count||0,items:failed.map(t=>Number(t.slice(4))),files,tests:r.partial?.tests}
+ if(mode==='inspect')return {status:'needs_review',dispatched:false,recovery:view,
+   next:'已核实中断项。若本轮用户在中断之后授权继续开发，直接调用 pirten_recover(mode=resume)。只要求合并时用 merge。查询时到此汇报。'}
+ if(!['plan','merge','resume'].includes(mode))fail('INVALID_RECOVERY','无效的恢复方式')
+ const mergeOnly=/^(?:请)?(?:只|仅)?(?:验证并|复测并)?合并(?:已验收|已通过|成功|已完成|合格)(?:的)?(?:部分|成果|任务|提交)(?:[，,](?:不调用模型|不派发|不消耗额度))?[。！! ]*$/.test(ctx.request.trim())
+ if(mergeOnly&&mode!=='merge')fail('STATUS_ONLY','仅授权合并，不能启动模型任务')
+ const authority=mergeOnly?{...ctx,request:'继续推进已验收部分的合并'}:
+   {...ctx,request:ctx.request.replace('修好','修复').replace('合并开始下一轮','合并并继续推进下一轮')}
+ authorize('develop',authority.request,ctx.turn,r,tasks.length)
+ checkRecoveryRequest(authority,r,selected,active,plan,current())
+ if(mode!=='merge')await checkWriters(dir,r,files)
+ const wait=cooldown(state,active.account)
+ if(wait)throw Object.assign(Error('账号限流保护中'),{status:429,retryAfter:Math.ceil(wait/1000)})
+ const preview=preflight(r,{tasks},ctx.request,active.limit,planTasks)
+ if(mode==='plan'){
+   save(file+'.preview',{key:previewKey(ctx,ctx.args.tasks),head:current(),account:active.account,provider:active.provider,recovery:key})
+   return {...preview,recovery:view,revision:current().slice(0,12),
+      next:'仅接续原清单中断项，沿用经核验的原任务书。调用 pirten_develop(usePlan=true) 或 pirten_recover(mode=resume)，先复测合格成果，再从新基线启动。'}
+ }
+ if(ctx.action==='develop'){
+   const receipt=fs.existsSync(file+'.preview')?read(file+'.preview'):null
+   if(!ctx.fromPlan||!Array.isArray(ctx.args.tasks)||receipt?.key!==previewKey(ctx,ctx.args.tasks)||receipt.recovery!==key||receipt.head!==current())
+      fail('PLAN_REQUIRED','需要同轮失败项预检','使用 pirten_recover(mode=inspect) 核对范围，再按授权调用 resume')
+ }
+ if(!r.published&&accepted.length){
+   const {next,bundle}=await combineAudited(r,s,true)
+   if(bundle.length!==accepted.length||bundle.some(t=>!accepted.includes(t.slot)))fail('AUDIT_MISMATCH','部分成果清单不匹配')
+   const tests=await verifyTrial(r,next,bundle)
+   checkRecoveryRequest(authority,r,selected,policy(),plan,current())
+   if(selection(r,await summary(r),await verifiedPlan(r)).key!==key)stale()
+   if(r.kit)next.kit=r.kit
+   r.partial={key,count:accepted.length,failed,head:next.head,tests}
+   r.published=true;r.next=next
+   save(file,r)
+   save(baseFile,next)
+ }
+ view.merged=r.partial?.count||0
+ view.tests=r.partial?.tests
+ if(mode==='merge')return {status:'needs_review',dispatched:false,recovery:view,revision:current().slice(0,12)}
+ const from=r.published?r.next:{head:r.head,source:'/workspace/'+r.project}
+ const previous=(r.progress?.previous||0)+accepted.length
+ const step={current:tasks,drafts,account:active.account,provider:active.provider,repairOf:r.id,repairedItems:view.items,
+   progress:{batch:(r.progress?.batch||1)+1,previous,size:tasks.length,remaining:0,
+    total:previous+tasks.length,limit:tasks.length,fixed:true}}
+ return followUp({...authority,turn:ctx.maintenance?r.dispatchedTurn:ctx.turn,action:'develop',args:{tasks},[repair]:from,[batchStep]:step},dir,file,r)
+}
+async function developmentStep(ctx,r,dir){
+ const {request,turn,args={}}=ctx
+ const grant=seriesPolicy(request,r)
+ if(!grant&&!args.nextBatch)return
+ const base=ctx[verifiedBase]
+ const refreshed=turn>r.dispatchedTurn&&base.advanced&&(ctx.action==='plan'||base.rechecked)&&
+   args.tasks?.length&&args.tasks.every(t=>t.files.every(f=>touches(base.changes,[f])))
+ const repeated=r.id&&turn>r.dispatchedTurn&&r.requestHash===hash(request.trim())
+ const same=r.id&&!refreshed&&(r.dispatchedTurn>=turn||repeated)
+ let previous
+ if(args.nextBatch&&!r.id)fail('NO_REMAINING','没有已登记的后续批次')
+ const groupChange=grant?.group&&r.progress&&!r.progress.fixed&&turn>r.dispatchedTurn&&
+   (/(?:剩余|余下|继续推进|原计划|原清单)/.test(request)||/^(?:我期望的是|我希望的是|请)?(?:一次性)?(?:以|按)?[，,。！! ]*$/.test(grant.group.rest))
+ if(same||args.nextBatch||groupChange){
+   if(!groupChange||same||args.nextBatch)continuedRequest(ctx,r)
+   const s=await summary(r)
+   requireSettled(r,s,ctx[verifiedBase].origin)
+   previous=await verifiedPlan(r)
+   if(s.jobs.length!==previous.w.tasks.length)fail('AUDIT_MISMATCH','上批审计项数不完整')
+ }
+ const pinnedLayout=!!(groupChange&&previous?.scope?.sequence&&!args.nextBatch&&
+   ctx.lastCancellation<r.dispatchedTurn&&/^(?:我期望的是|我希望的是|请)?(?:一次性)?(?:以|按)?[，,。！! ]*$/.test(grant.group.rest))
+ if(!args.nextBatch&&!pinnedLayout){
+   // Preview-only requests never create an execution grant.
+   try{authorize('develop',request,turn,r,1)}
+   catch(e){if(ctx.action==='plan')return;throw e}
+ }
+ const step=makeBatch({ctx,r,active:policy(),previous,policy:grant,jobs:args.tasks,compilePlan:planTasks,
+    changes:base.changes,rechecked:ctx.action==='plan'||base.rechecked,newTurn:repeated&&!args.nextBatch&&!pinnedLayout})
+ // An explicit continuation can only consume the previously approved frozen queue.
+ if(args.nextBatch||pinnedLayout)step.resume=true
+ return step
+}
+function withProgress(s,r,ctx){
+ if(!r.progress)return s
+ const p=progressView(r,s)
+ if(['nextBatch','checkScope'].includes(p.action)){
+   try{
+     continuedRequest({...ctx,args:{nextBatch:true}},r)
+     if(p.action==='checkScope'&&r.requestHash!==hash(ctx.request.trim()))throw Error()
+   }catch{p.action='hold';p.guidance='仅汇报已合并和剩余任务数。本轮未授权继续原计划。'}
+ }
+ s.progress=p
+ if(s.assessment?.next==='report'){
+   s.next=p.guidance
+   s.assessment={...s.assessment,guidance:p.guidance}
+ }
+ return s
+}
+// Keep one user conversation, but hand each authorized follow-up to a new immutable starting point.
+export function nextAction(r,ctx,s){
+ if(!['review','develop'].includes(ctx.action)||!r.id||r.test||r.recycled||r.diverged)return null
+ if(s.status!=='finished'||s.pause||s.error||s.telemetry==='unavailable'||!s.jobs?.length||
+    !s.jobs.every(m=>m.exit===0&&m.archived&&m.sealed&&m.gitAudit==='verified'))return null
+ if(!r.published&&s.jobs.some(needsAssessment))return null
+ const step=ctx[batchStep]
+ if(!Number.isSafeInteger(r.dispatchedTurn)||r.dispatchedTurn>ctx.turn)return null
+ const tip=ctx[verifiedBase]
+ const refreshed=ctx.turn>r.dispatchedTurn&&tip?.advanced&&(
+   ctx.action==='review'&&tip.changes.length>0||
+   ctx.action==='develop'&&tip.rechecked&&ctx.args.tasks.every(t=>t.files.every(f=>touches(tip.changes,[f]))))
+ if((r.dispatchedTurn===ctx.turn||r.requestHash===hash(ctx.request.trim()))&&step?.previousId!==r.id&&!refreshed)return null
+ if(!r.review&&!r.published)return null
+ const from=tip?.from||(r.review?{source:'/workspace/'+r.project,head:r.head}:r.published&&r.next)
+ if(!from||!/^[0-9a-f]{40}$/.test(from.head))return null
+ if(!step?.resume&&!(ctx.action==='develop'&&rampRequest(ctx.request)?.type==='pilot'&&!stagedPlugin(ctx.request)))authorize(ctx.action,ctx.request,ctx.turn,{blank:false},ctx.action==='review'?(ctx.args?.topics?.length||1):ctx.args?.tasks?.length||1)
+ return successor(r,ctx,from)
+}
+function successor(r,ctx,from){
+ const key=r.id||hash('base:'+r.head)
+ const session=hash('next:'+r.session+':'+key+':'+ctx.turn+':'+from.head)
+ return {from,record:{workspace:r.workspace,session,project:'zone-'+session.slice(0,28),head:from.head,
+   blank:false,maa:r.maa,kit:from.kit||r.kit,previousJob:key}}
+}
+async function followUp(ctx,dir,file,r){
+ const s=await summary(r)
+ await publish(r,dir,file)
+ const next=ctx[repair]?successor(r,ctx,ctx[repair]):r.id?nextAction(r,ctx,s):successor(r,ctx,ctx[verifiedBase].from)
+ if(!next&&ctx[batchStep])fail('BATCH_NOT_STARTED','原批次不满足接续条件，未启动新任务','核对原任务和交接，禁止重复派发')
+ if(!next)return {...s,dispatched:false,reason:'NO_NEW_DISPATCH',next:'已读取原任务，请按实际进度与审计结果汇报。不得重复派发。'}
+ const {record,from}=next
+ const child=join(dir,record.session+'.json')
+ if(fs.existsSync(child))fail('BINDING_EXISTS','检测到已登记的后续工作，保留现场')
+ const prepare=async()=>{
+   const proof=await zone('open',record,from)
+   if(proof.head!==from.head)fail('BASE_CHANGED','后续工作基线不一致')
+ }
+ const stagedPilot=rampRequest(ctx.request)?.type==='pilot'
+ if(stagedPilot)await prepare()
+ // A failed preflight, toolchain or cooldown must not hide the last successful batch.
+ const result=await handle({...ctx,session:record.session,[newRecord]:{record,prepare:stagedPilot?null:prepare}},dir,child)
+ if(fs.existsSync(child)&&read(child).id){
+   r.successor={turn:ctx.turn,session:record.session,baseline:from.head}
+   save(file,r)
+ }
+ return result
+}
+async function handle(ctx,dir,file){
+ const {action,workspace,session,request,turn}=ctx
+ let args=ctx.args||{}
+ let r=ctx[newRecord]?.record??(fs.existsSync(file)?read(file):null)
+ if(r&&(r.workspace!==workspace||r.session!==session||r.project!=='zone-'+session.slice(0,28)))fail('BINDING_MISMATCH','工作区归属不一致')
+ if(['check','review','develop'].includes(action)&&/(?:command[ -]?code|不(?:要|用|走|允许|调用|使用)?\s*pirten)/i.test(request))fail('PROVIDER_CONFLICT','隔离任务只允许 Pirten，不跨平台派发')
+ if(r?.testSession){
+   const sid=hash('test:'+session)
+   if(r.testSession!==sid)fail('BINDING_MISMATCH','测试副本归属不一致')
+   if(['result','status','recycle','diagnose','inspect','plan'].includes(action)||action==='check'&&(continueIntent(request)||rampRequest(request)))return handle({...ctx,session:sid},dir,join(dir,sid+'.json'))
+   if(action==='workspace')return handle({...ctx,session:sid},dir,join(dir,sid+'.json'))
+   fail('ALREADY_DISPATCHED','本对话已有测试，请查询结果，不重复派发')
+ }
+ if(!r?.test&&!ctx.fromSource&&!ctx[newRecord]){
+   const routed=await routeSource(ctx,dir,file,r)
+   if(routed)return routed
+ }
+ if(r?.successor){
+   const parent=r.id||hash('base:'+r.head)
+   const baseline=r.successor.baseline
+   const sid=hash('next:'+session+':'+parent+':'+r.successor.turn+(baseline?':'+baseline:''))
+   const sub=join(dir,sid+'.json')
+   if(sid!==r.successor.session||!fs.existsSync(sub)||read(sub).previousJob!==parent||baseline&&read(sub).head!==baseline)fail('BINDING_MISMATCH','后续工作无法确认归属')
+   return handle({...ctx,session:sid},dir,sub)
+ }
+ if(action==='recover')return recoveryFlow(ctx,r,dir,file,args.mode??'inspect')
+ if(action==='status'||action==='result'||action==='diagnose'){
+   if(!r)return {status:'idle',next:'先绑定当前工作区'}
+   let s=await summary(r)
+   let assessed=[],skipped=[]
+   if(action==='result'&&args.assessments!==undefined){
+     if(!s.jobs||s.status==='pending'||s.telemetry==='unavailable'||r.recycled)fail('NOT_SETTLED','待执行记录稳定后再判定')
+     const rows=reviewRows(s.jobs,args.assessments,ctx.seenHandoffs)
+     for(const row of rows){
+       if(row.skipped){skipped.push(row.item);continue}
+       assessed.push(Number(row.slot.slice(4)))
+       const id=batchFor(r,row.slot)
+       if(!registered(id)||!/^task(?:[1-9]|[12]\d|3[0-2])$/.test(row.slot))fail('BINDING_MISMATCH','交接归属不一致')
+       save(join(state,id,row.slot+'.assessment.json'),row)
+     }
+     if(assessed.length)s=await summary(r)
+   }
+   const diagnosing=action==='diagnose'
+   if(diagnosing&&r.inspection?.error?.retryable&&!r.rechecked&&r.inspection.key===receiptKey(r)){
+     r.rechecked=true
+     delete r.inspection
+     save(file,r)
+   }
+   const inspection=await acceptStage(r,s,file)
+   if(inspection){
+     const {key,...publicView}=inspection
+     s.inspection=publicView
+     if(!inspection.eligible&&s.parallel){
+       s.parallel.readyForApproval=false
+       s.parallel.next='仅保留已核验的成果，存在未通过项，不能继续扩容'
+     }
+   }
+   if(!diagnosing&&(s.counts?.failed||s.error||s.pause))s.diagnosis=diagnosis(s)
+   if(diagnosing){
+     const report={...diagnosis(s),recovery:s.recovery,completion:s.completion,assessment:s.assessment,verification:s.verification}
+     if(r.recycled)return {...report,recycled:true}
+     try{
+       const proof=await zone('inspect',r)
+       report.baseline=proof.head===r.head?'verified':'changed'
+     if(r.published)Object.assign(report,await overview(r),{published:true,next:s.assessment?.guidance||'基线已合并，可核验代码。'})
+     }catch(e){report.baseline='unverified';report.baselineError=fault(e,'verify_git')}
+     return report
+   }
+   await publish(r,dir,file)
+   withProgress(s,r,ctx)
+   if(s.recovery&&s.assessment?.next==='report'){
+     s.next=s.recovery.next;s.assessment.guidance=s.next
+     if(s.progress)s.progress.guidance=s.next
+   }
+   if(r.repairTests)s.verification=r.repairTests
+   if(action==='result'&&r.id&&s.jobs){
+    Object.assign(s,handoffPage(s.jobs,args.items,s.status),{assessed,skipped})
+    if(!s.handoffs.length)s.guidance=s.assessment.guidance
+    if(skipped.length)s.skipReason='这些项未留有效交接正文，已跳过且未写入判断。请直接汇报，勿重复提交。'
+    if(s.handoffs.length)s.assessment={...s.assessment,next:'assess',guidance:s.guidance}
+    const page=new Set(s.handoffs.map(h=>'task'+h.item))
+    const paged=s.jobs.some(m=>m.note)||args.items!==undefined
+    if(paged){
+      s.jobs=s.jobs.filter(m=>page.has(m.slot)||args.items?.includes(Number(m.slot.slice(4)))||m.completion?.state==='unknown'&&args.items===undefined&&!page.size&&!skipped.length)
+    }
+    const archived=s.jobs.filter(x=>x.archived)
+    const container=archived.length?await inspect(vault):null
+    for(const m of archived){
+     const path='/audit/'+(batchFor(r,m.slot))+'/'+m.slot
+     const git=(...args)=>docker('exec',container,'git','--no-replace-objects','-C',path,...args)
+     const [head,subject]= (await git('log','-1','--format=%H%n%s')).split(/\r?\n/)
+     if(head!==m.commit)fail('ARCHIVE_CHANGED','归档校验失败')
+     m.summary=redact(subject)
+     if(r.review)m.report=redact(await git('show','HEAD:'+(r.reports?.[m.slot]||r.report)))
+    }
+   }
+   if(s.verification&&action==='result')await overview(r)
+   return {...s,...(r.published&&!r.recycled?snapshotView(r):{}),diverged:r.diverged,published:r.published,dispatched:false}
+ }
+ const ramp=rampRequest(request)
+ if(ramp&&['develop','check'].includes(action)){
+   if(ramp.type==='pilot'&&stagedPlugin(request)!==(action==='check'))fail('MODE_CHANGED','试跑模式与用户要求不符')
+   if(ramp.type==='pilot'&&action==='develop'&&r?.id&&!r.test&&!r.ramp)return followUp(ctx,dir,file,r)
+   if(ramp.type==='pilot'&&action==='check'&&stagedPlugin(request)){
+     if(r?.blank&&!r.id&&!r.test&&!r.proposal&&!r.recycled){
+       const sid=hash('test:'+session)
+       const result=await handle({...ctx,session:sid},dir,join(dir,sid+'.json'))
+       r.testSession=sid;save(file,r);return result
+     }
+     if(!r){
+       r={workspace,session,project:'zone-'+session.slice(0,28),test:true,count:2}
+       r.head=await seed(r.project,workspace,session,true)
+       save(file,r)
+     }
+   }
+   if(!r&&ramp.type==='pilot'&&action==='develop')r=await open(ctx,dir,file)
+   if(!r)fail('NO_PILOT','当前对话没有试跑，仅检查已有成果')
+   return staged(ctx,r,dir)
+ }
+ if(r?.ramp?.stage==='pilot'&&['develop','check','review'].includes(action))return {...await summary(r),dispatched:false}
+ let parents
+ if(action==='check'){
+   const count=checkSize(request)
+   authorize(action,request,turn,{},count)
+   if(r?.test&&continueIntent(request)&&/仅启动未执行的槽位/.test(request)&&!r.supplement&&count===32)return finishPending(r,dir,file,save)
+   if(r?.blank&&!r.id&&!r.proposal&&!r.recycled&&!r.test){
+    // The DSH session remains bound to the original worktree. Test in a sibling with a separate owner.
+    const sid=hash('test:'+session)
+    const child=join(dir,sid+'.json')
+    const result=await handle({...ctx,session:sid},dir,child)
+    r.testSession=sid;save(file,r)
+    return result
+   }
+   if(r){
+    if(!continueIntent(request)||count!==32||r.lastCheckTurn>=turn)fail('ALREADY_TESTED','已登记独立回归，查询状态即可')
+    parents=await sourcesFor(r,digest)
+   }else{
+    if(continueIntent(request))fail('NO_PREVIOUS','本会话没有上一轮可接续的测试')
+    r={workspace,session,project:'zone-'+session.slice(0,28),test:true,count}
+    r.head=await seed(r.project,workspace,session,count===32)
+    save(file,r)
+   }
+ }else if(!r)r=await open(ctx,dir,file)
+ if(r.recycled)return {status:'recycled',next:'当前会话已完成回收，保留审计'}
+ if(action==='inspect'){
+   if(planNext(ctx))return {status:'plan_next',dispatched:false,next:'请先基于已有证据调用 pirten_plan 做初步分工预检，不必继续翻页。若预检后仍缺少关键证据可再定位。不得将预检当作授权。'}
+   const current=await latest(r,dir)
+   const data=await evidence(current.owner,args)
+   if(current.advanced)data.baselineAdvanced=true
+   if(ctx.inspections>=4)data.nextAction='已多次定位源码。仅规划或派发时，现在就用 pirten_plan 预检分工，具体实现细节由执行者后续核查。仅当缺少关键边界证据时再定向读取。'
+   return data
+ }
+ if(action==='plan'){
+   const preview=preflight(r,args,request,policy().limit,planTasks)
+   if(preview.mode==='develop'&&!r.test)await checkWriters(dir,r,args.tasks.flatMap(j=>j.files))
+   if(ramp)return preview
+   if(preview.mode==='develop'&&r.id&&!r.test&&!r.review&&!r.ramp){
+      const prior=await summary(r)
+      if(prior.status==='needs_review')return recoveryFlow(ctx,r,dir,file,'plan')
+      if(prior.status!=='finished'||prior.pause||prior.error||prior.jobs.some(needsAssessment))
+        fail('PREVIOUS_UNSETTLED','上一批仍在执行或待验收','核对原交接和审计状态，不重复派发')
+   }
+   const base=await latest(r,dir)
+   if(preview.mode!=='develop')return {...preview,revision:base.head.slice(0,12),baselineAdvanced:!!base.advanced}
+   base.origin=r.published?r.next.head:r.head
+   const step=await developmentStep({...ctx,[verifiedBase]:base},r,dir)
+   const {account,provider}=policy()
+   if(step||preview.withinBudget)save(file+'.preview',{key:previewKey(ctx,args.tasks),head:base.head,account,provider})
+   const info={...preview,revision:base.head.slice(0,12),baselineAdvanced:!!base.advanced}
+   if(!step)return info
+   return {...info,withinBudget:true,suggestedParallel:step.current.length,progress:step.progress,
+     next:step.layout?'整份分组清单已校验。一次调用 pirten_develop(usePlan=true) 启动全部分组，统一核验所有交接。':'已校验整个清单。按当前开发授权调用 pirten_develop(usePlan=true)，只启动本批。后续按交接和 progress.action 继续。'}
+ }
+ if(action==='workspace'){
+   const proof=await zone('inspect',r)
+   if(proof.head!==r.head)fail('BASE_CHANGED','基线发生变更')
+   const current=await summary(r)
+   await publish(r,dir,file)
+   const currentBase=await latest(r,dir)
+   const view=await overview(currentBase.owner)
+   if(currentBase.advanced)view.baselineAdvanced=true
+   withProgress(current,r,ctx)
+   return {progress:current.progress,kind:r.blank?'blank':'existing',bound:true,git:true,...view,published:!!r.published,status:current.status,completion:current.completion,assessment:current.assessment,verification:current.verification,...(r.ramp?{parallel:{...r.ramp,pluginTest:!!r.test}}:{}),test:!!r.test,proposal:r.proposal?.summary,limit:policy().limit}
+ }
+ if(action==='propose'){
+   if(!r.blank||r.id||!args.summary?.trim())fail('INVALID_PROPOSAL','仅空白项目可登记需求摘要')
+   r.proposal={turn,summary:redact(args.summary)}
+   save(file,r);return {status:'await_user',summary:r.proposal.summary}
+ }
+ if(action==='recycle'){
+   const s=await summary(r)
+   if(r.id&&(s.status!=='finished'||s.jobs.some(m=>!m.sealed||!m.archived||m.gitAudit!=='verified')))fail('NOT_SAFE','仍在运行或有未完成审计，保留现场')
+   if(!r.published&&s.jobs?.some(needsAssessment))fail('HANDOFF_PENDING','交接尚未确认完成，保留隔离工作区')
+   await publish(r,dir,file)
+   if(r.diverged)fail('DIVERGED','存在未合入的独立成果，不能回收')
+   if(r.id&&!r.test&&!r.review)await combineAudited(r,s)
+   if(!args.confirm){r.preview=turn;save(file,r);return {status:'preview',copies:1,containers:s.jobs?.filter(m=>!m.released).length||0,retained:'Git 归档与可恢复副本'}}
+   authorize(action,request,turn,r)
+   for(const m of s.jobs||[])if(!m.released){
+    const batch=batchFor(r,m.slot)
+    const path=join(state,batch,m.slot+'.final')
+    await removeVerified(read(join(state,batch,m.slot+'.prepared')).cid,batch,m.slot)
+    const record=read(path);record.metrics.released=true;save(path,record)
+   }
+   r.recycled=await zone('recycle',r);save(file,r)
+   return {status:'recycled',retained:'审计和恢复副本'}
+ }
+ if(r.test&&action!=='check')fail('TEST_ONLY','回归区不接收业务任务')
+ if(action==='develop'&&args.nextBatch&&(args.tasks!==undefined||args.usePlan||args.resumeUnstarted))fail('MIXED_PLAN','接续清单请单独使用 nextBatch')
+ if(action==='develop'&&r.id&&args.resumeUnstarted===true){
+   if(args.tasks!==undefined||!/^继续执行原32项Rust重写开发测试，仅启动未执行的槽位[。！]?$/.test(request.trim()))fail('RESUME_SCOPE','只允许接续原批次未启动任务')
+   return finishPending(r,dir,file,save,true)
+ }
+ if(action==='review'&&!ctx[newRecord]&&!ramp&&!r.blank)ctx={...ctx,[verifiedBase]:await latest(r,dir)}
+ if(action==='develop'&&!ctx[newRecord]&&!ramp){
+   if(r.id&&!r.test&&!r.review&&!r.ramp&&(await summary(r)).status==='needs_review')
+      return recoveryFlow(ctx,r,dir,file,'resume')
+   const base=await latest(r,dir)
+   base.origin=r.published?r.next.head:r.head
+   base.rechecked=checkPreview(ctx,file,base)
+   ctx={...ctx,[verifiedBase]:base}
+   const step=await developmentStep(ctx,r,dir)
+   if(step){
+     args={tasks:step.current}
+     ctx={...ctx,args,[batchStep]:step}
+   }
+ }
+ if(!r.id&&!ctx[newRecord]&&ctx[verifiedBase]?.advanced){
+   authorize(action,request,turn,r,args.tasks?.length||args.topics?.length||1)
+   return followUp(ctx,dir,file,r)
+ }
+ if(r.id&&!parents)return followUp(ctx,dir,file,r)
+ if(!['review','develop','check'].includes(action))fail('UNKNOWN_ACTION','未知能力')
+ if(action==='review'&&r.blank)fail('NO_PROJECT','暂无已有项目基线','确认业务项目或按新项目流程分析，不能追问内部标识')
+ const review=action==='review'
+ r.review=review
+ const jobs=parents?nextJobs(parents):r.test?(r.count===32?stress:checks):review?reviews(session,request,args.topics):args.tasks
+ if(review)r.reports=Object.fromEntries(jobs.map((j,i)=>['task'+(i+1),j.files[0]]))
+ if(!Array.isArray(jobs)||!jobs.length)fail('TASK_REQUIRED','缺少具体开发任务')
+ const step=ctx[batchStep]
+ if(!step?.resume)authorize(action,request,turn,r,jobs.length)
+ if(!r.test)preflight(r,review?{topics:args.topics??['检查相关实现、变更路径与验证方法']}:{tasks:jobs},request,policy().limit,planTasks)
+ const w=planTasks(r.project,r.proposal?jobs.map(j=>({...j,task:'已确认目标 '+r.proposal.summary+'\n'+j.task})):jobs)
+ if(action==='develop'&&!r.test)await checkWriters(dir,r,jobs.flatMap(j=>j.files))
+ if(action==='develop'&&!r.test&&jobs.some(j=>j.files.some(f=>f.endsWith('.rs')))){
+   const {prepareToolchain}=await import('./toolchain.mjs')
+   r.kit=(await prepareToolchain({rust:true})).kit
+ }
+ const layout=step?.layout??(review?groupLayout(request,jobs.length,policy().limit):undefined)
+ if(layout&&jobs.length>layout.target)fail('GROUP_CAPACITY','当前上限不足以同时启动各组，请先核对上限')
+ const scope=bindAccount({native:true,...(step?.repairOf?{repairOf:step.repairOf,repairedItems:step.repairedItems,drafts:step.drafts}:{}),...(layout?{layout}:{}),...(step?{sequence:step.sequence}:{}),...(r.kit?{kit:r.kit}:{}),...(parents?{parents,previous:r.id}:{}),test:!!r.test,mode:review?'review':'implement',maxTasks:jobs.length,fingerprint:hash(JSON.stringify([workspace,session,turn,request,r.head]))})
+ if(step&&(scope.account!==step.account||scope.provider!==step.provider||policy().limit<jobs.length))
+    fail('POLICY_CHANGED','派发策略已变更，未启动新任务','重新核对当前账号和上限')
+ const wait=cooldown(state,scope.account)
+ if(wait)throw Object.assign(Error('当前账号处于限流等待期'),{status:429,retryAfter:Math.ceil(wait/1000)})
+ if(ctx[newRecord]?.prepare)await ctx[newRecord].prepare()
+ const id=digest(w,r.head,scope)
+ await savePlan(id,{w,head:r.head,scope,until:Date.now()+900000})
+ if(parents){
+   r.previous=[...(r.previous||[]),r.id]
+   r.preview=null
+ }
+ if(r.test)r.lastCheckTurn=turn
+ await start(w,r.head,id,scope)
+ if(step?.repairOf){r.repairOf=step.repairOf;r.repairedItems=step.repairedItems}
+ if(step)r.progress=step.progress
+ if(layout)r.layout=layout
+ r.id=id;r.dispatchedTurn=turn;r.requestHash=hash(request.trim());save(file,r)
+ return {status:'queued',dispatched:true,layout,revision:r.head.slice(0,12),baselineAdvanced:!!ctx[verifiedBase]?.advanced,progress:r.progress,jobs:jobs.length,...(parents?{inherited:32,recovered:Object.values(parents).filter(t=>t.kind==='draft').length}:{}),channel:'pirten',model:'gpt-6.3-astra',effort:'high'}
+}
+export async function dispatch(ctx){
+ try{
+  if(![ctx.workspace,ctx.session].every(x=>/^[0-9a-f]{64}$/.test(x))||!Number.isSafeInteger(ctx.turn)||typeof ctx.request!=='string')fail('INVALID_CONTEXT','当前上下文不完整')
+  const dir=join(state,'native',ctx.workspace),file=join(dir,ctx.session+'.json'),lock=join(dir,'mutex')
+  if(ctx.maintenance&&(!/^[a-f0-9]{64}$/.test(ctx.maintenance)||!fs.existsSync(file)||
+     !['workspace','status','diagnose','recover','result','inspect'].includes(ctx.action)))
+    fail('TARGET_NOT_FOUND','没有找到指定对话已登记的任务','用宿主工具核对原始对话和插件记录，不新建或重派')
+  fs.mkdirSync(dir,{recursive:true})
+  const end=Date.now()+Math.min(30,Math.max(0,Number(ctx.args?.wait)||0))*1000
+  for(;;){
+   let fd
+   for(let tries=0;fd===undefined;tries++){
+    try{fd=fs.openSync(lock,'wx')}catch(e){
+     if(e.code!=='EEXIST')throw e
+     if(tries>=160)fail('LOCKED','工作区正在办理其他操作')
+     await sleep(125)
+    }
+   }
+   let result
+   try{result=await handle(ctx,dir,file)}
+   finally{fs.closeSync(fd);fs.unlinkSync(lock)}
+   if(ctx.action!=='status'||result.status!=='pending'||Date.now()>=end)return {ok:true,...result}
+   await sleep(1700)
+  }
+ }catch(e){return {ok:false,error:fault(e,ctx.action)}}
+}
+if(process.argv[1]===import.meta.filename){
+ let raw=''
+ process.stdin.setEncoding('utf8')
+ for await(const s of process.stdin)raw+=s
+ console.log(JSON.stringify(await dispatch(JSON.parse(raw))))
+}
