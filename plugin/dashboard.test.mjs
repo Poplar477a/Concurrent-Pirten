@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {once} from 'node:events'
-import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs'
+import {mkdtempSync,rmSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createDashboard} from './dashboard.mjs'
@@ -141,4 +141,156 @@ test('events endpoint requires same-origin fetch metadata and streams retry head
   assert.match(result.headers['content-type'],/^text\/event-stream/)
   assert.match(result.text,/retry: 2500/)
  }finally{await app.close()}
+})
+
+async function waitFor(fn,timeout=3000){
+ const deadline=Date.now()+timeout
+ for(;;){
+  const value=await fn()
+  if(value)return value
+  if(Date.now()>=deadline)return null
+  await new Promise(resolve=>setTimeout(resolve,10))
+ }
+}
+function openStream(port){
+ return new Promise((resolve,reject)=>{
+  const req=http.request({host:'127.0.0.1',port,path:'/events',headers:{host:`127.0.0.1:${port}`,'sec-fetch-site':'same-origin'}},res=>{
+   const stream={req,res,status:res.statusCode,headers:res.headers,text:''}
+   if(res.statusCode!==200){res.resume();res.on('end',()=>resolve(stream));return}
+   res.setEncoding('utf8')
+   res.on('data',chunk=>{stream.text+=chunk;if(stream.text.includes('retry: 2500'))resolve(stream)})
+   res.on('error',()=>{})
+  })
+  req.on('error',error=>{if(error.code!=='ECONNRESET')reject(error)})
+  req.end()
+ })
+}
+
+test('health endpoint returns whitelisted diagnostics without leaking state',async()=>{
+ const app=await start()
+ try{
+  const sentinel='SENTINEL-T07-SECRET-TOKEN'
+  writeFileSync(join(app.state,'sentinel.txt'),`task prompt ${sentinel} credential ${sentinel}`)
+  const limitsFile=join(app.state,'limits.json')
+  const doc=JSON.parse(readFileSync(limitsFile,'utf8'))
+  writeFileSync(limitsFile,JSON.stringify({...doc,note:sentinel}))
+  assert.equal((await request(app.port,{path:'/health'})).status,403)
+  assert.equal((await request(app.port,{path:'/health',headers:{'x-pirten-view':'1',host:'evil.example:80'}})).status,403)
+  assert.equal((await request(app.port,{path:'/health',headers:{'x-pirten-view':'1',origin:'http://evil.example'}})).status,403)
+  const res=await request(app.port,{path:'/health',headers:{'x-pirten-view':'1'}})
+  assert.equal(res.status,200)
+  assert.match(res.headers['content-type'],/^application\/json/)
+  assert.equal(res.headers['x-content-type-options'],'nosniff')
+  assert(!res.body.includes(sentinel),'health must not leak state sentinel')
+  assert(!res.body.includes('sentinel.txt'))
+  assert(!res.body.includes(app.state),'health must not leak filesystem paths')
+  const body=JSON.parse(res.body)
+  assert.deepEqual(Object.keys(body).sort(),
+   ['account','counts','limit','name','ok','occupied','operatorPaused','operatorUntil','provider','transport','version'].sort())
+  assert.equal(body.ok,true)
+  assert.equal(body.name,'pirten-dashboard')
+  assert.equal(body.version,'2.9.5')
+  assert.equal(body.account,'original')
+  assert.equal(body.provider,'free')
+  assert.equal(body.limit,2)
+  assert.equal(body.occupied,0)
+  assert.equal(body.operatorPaused,false)
+  assert.equal(body.operatorUntil,0)
+  assert.deepEqual(Object.keys(body.transport).sort(),['paused'])
+  assert.equal(body.transport.paused,false)
+  assert.deepEqual(body.counts,{batches:0,active:0})
+  assert(res.body.length<2000)
+  // persisted operator pause is reflected without exposing anything else
+  const paused=await request(app.port,{method:'POST',path:'/operator-pause',headers:guarded(app.port),body:JSON.stringify({rev:1,account:'original',paused:true})})
+  assert.equal(paused.status,200)
+  const after=JSON.parse((await request(app.port,{path:'/health',headers:{'x-pirten-view':'1'}})).body)
+  assert.equal(after.operatorPaused,true)
+  assert.equal(after.operatorUntil,JSON.parse(paused.body).operatorUntil)
+ }finally{await app.close()}
+ const missingState=join(tmpdir(),'pirten-dashboard-missing-'+process.pid+'-'+Date.now())
+ const server=createDashboard({state:missingState,port:0})
+ if(!server.listening)await once(server,'listening')
+ try{
+  const res=await request(server.address().port,{path:'/health',headers:{'x-pirten-view':'1'}})
+  assert.equal(res.status,200)
+  const body=JSON.parse(res.body)
+  assert.equal(body.ok,true)
+  assert.equal(body.name,'pirten-dashboard')
+  assert.equal(body.occupied,0)
+  assert.equal(body.operatorPaused,false)
+  assert.equal(body.operatorUntil,0)
+  assert(typeof body.transport.paused==='boolean')
+  assert.deepEqual(body.counts,{batches:0,active:0})
+ }finally{
+  server.closeAllConnections?.()
+  await new Promise(resolve=>server.close(()=>resolve()))
+ }
+})
+
+test('connection cap rejects excess in-flight requests with 503 BUSY and recovers',async()=>{
+ const app=await start({maxConcurrent:1})
+ let held
+ try{
+  const payload=Buffer.from(JSON.stringify({rev:1,account:'original',paused:false}))
+  const cut=Math.floor(payload.length/2)
+  let settle
+  const finished=new Promise((resolve,reject)=>{settle={resolve,reject}})
+  const req=http.request({host:'127.0.0.1',port:app.port,method:'POST',path:'/operator-pause',headers:{
+   host:`127.0.0.1:${app.port}`,origin:`http://127.0.0.1:${app.port}`,'x-pirten-view':'1','content-type':'application/json','content-length':String(payload.length)}},res=>{
+   const chunks=[]
+   res.on('data',chunk=>chunks.push(chunk))
+   res.on('end',()=>settle.resolve({status:res.statusCode,body:Buffer.concat(chunks).toString('utf8')}))
+  })
+  req.on('error',settle.reject)
+  req.write(payload.subarray(0,cut))
+  held=req
+  const busy=await waitFor(async()=>{
+   const r=await request(app.port,{path:'/batches',headers:{'x-pirten-view':'1'}})
+   return r.status===503?r:null
+  },3000)
+  assert.ok(busy,'expected 503 BUSY while one request is held open')
+  assert.match(busy.headers['content-type'],/^application\/json/)
+  assert.deepEqual(JSON.parse(busy.body),{ok:false,code:'BUSY'})
+  const health=await request(app.port,{path:'/health',headers:{'x-pirten-view':'1'}})
+  assert.equal(health.status,200)
+  assert.equal(JSON.parse(health.body).ok,true)
+  req.end(payload.subarray(cut))
+  const done=await finished
+  assert.equal(done.status,200)
+  assert.equal(JSON.parse(done.body).ok,true)
+  assert.equal((await request(app.port,{path:'/batches',headers:{'x-pirten-view':'1'}})).status,200)
+ }finally{
+  held?.destroy()
+  await app.close()
+ }
+})
+
+test('stream cap rejects excess SSE clients with 503 STREAM_LIMIT and frees slots',async()=>{
+ const app=await start({maxStreams:1})
+ const streams=[]
+ try{
+  const first=await openStream(app.port)
+  streams.push(first)
+  assert.equal(first.status,200)
+  assert.match(first.headers['content-type'],/^text\/event-stream/)
+  const second=await request(app.port,{path:'/events',headers:{'sec-fetch-site':'same-origin'}})
+  assert.equal(second.status,503)
+  assert.match(second.headers['content-type'],/^application\/json/)
+  assert.deepEqual(JSON.parse(second.body),{ok:false,code:'STREAM_LIMIT'})
+  first.req.destroy()
+  first.res.destroy()
+  const reopened=await waitFor(async()=>{
+   const next=await openStream(app.port)
+   streams.push(next)
+   if(next.status!==200){next.req.destroy();return null}
+   return next
+  },3000)
+  assert.ok(reopened,'expected /events to accept a client after the previous stream closed')
+  assert.equal(reopened.status,200)
+  assert.match(reopened.headers['content-type'],/^text\/event-stream/)
+  assert.match(reopened.text,/retry: 2500/)
+ }finally{
+  for(const stream of streams){stream.req?.destroy();stream.res?.destroy?.()}
+  await app.close()
+ }
 })

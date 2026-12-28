@@ -39,7 +39,9 @@ export function groups(base=defaultRoot){
  }
  return all
 }
-export function createDashboard({state=defaultRoot,external=false,port=external?18734:18732,listen=true}={}){
+export function createDashboard({state=defaultRoot,external=false,port=external?18734:18732,listen=true,maxConcurrent=64,maxStreams=16}={}){
+ const connectionCap=Number.isInteger(maxConcurrent)&&maxConcurrent>0?maxConcurrent:64
+ const streamCap=Number.isInteger(maxStreams)&&maxStreams>0?maxStreams:16
  const cache=new Map()
  function memo(key,ttl,get){
   const old=cache.get(key)
@@ -133,8 +135,45 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
   }catch{}
  }
  const clients=new Set()
+ let inFlight=0
  let sampling=false
  let host='127.0.0.1:'+port
+// Read-only diagnostic snapshot. Strict whitelist: never includes task text,
+// prompts, credentials, paths, session/workspace hashes or raw error messages.
+ function health(){
+  const out={ok:true,name:'pirten-dashboard',version,account:null,provider:null,limit:null,occupied:null,
+   operatorPaused:false,operatorUntil:0,
+   transport:{paused:true,unavailable:true,reason:'STATUS_UNAVAILABLE'},
+   counts:{batches:null,active:null}}
+  let scope=null
+  try{
+   const p=policy(state)
+   scope={account:p.account,provider:p.provider}
+   out.account=p.account
+   out.provider=p.provider
+   out.limit=Number.isSafeInteger(p.limit)?p.limit:null
+  }catch{}
+  try{out.occupied=seats(state).length}catch{}
+  if(scope){
+   try{
+    const until=operatorPause(state,scope.account)
+    out.operatorPaused=Number.isSafeInteger(until)&&until>Date.now()
+    out.operatorUntil=Number.isSafeInteger(until)&&until>0?until:0
+   }catch{}
+   try{
+    const t=transportState(state,scope),transport={paused:!!t.paused}
+    if(t.unavailable===true)transport.unavailable=true
+    if(typeof t.reason==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(t.reason))transport.reason=t.reason
+    else if(t.unavailable===true)transport.reason='TRANSPORT_UNAVAILABLE'
+    out.transport=transport
+   }catch{out.transport={paused:true,unavailable:true,reason:'TRANSPORT_UNAVAILABLE'}}
+  }else out.transport={paused:true,unavailable:true,reason:'TRANSPORT_SCOPE_UNAVAILABLE'}
+  try{
+   const all=list()
+   out.counts={batches:all.length,active:all.filter(b=>b.active).length}
+  }catch{}
+  return out
+ }
  async function publish(){
   if(!clients.size||sampling)return
   sampling=true
@@ -158,6 +197,25 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
    if(req.headers.host!==host||
       (req.headers.origin&&req.headers.origin!=='http://'+host))return end(403)
    try{
+    // /health stays available (and read-only) even while connection slots are saturated.
+    if(req.method==='GET'&&req.url==='/health'){
+      if(req.headers['x-pirten-view']!=='1')return end(403)
+      res.setHeader('Content-Type','application/json')
+      let body
+      try{body=JSON.stringify(health())}catch{body=JSON.stringify({ok:false,name:'pirten-dashboard',version})}
+      return end(200,body)
+    }
+    if(inFlight>=connectionCap){
+      res.setHeader('Content-Type','application/json')
+      res.setHeader('Retry-After','1')
+      return end(503,JSON.stringify({ok:false,code:'BUSY'}))
+    }
+    inFlight++
+    let released=false
+    const release=()=>{if(released)return;released=true;inFlight--}
+    res.once('finish',release)
+    res.once('close',release)
+    res.once('error',release)
     if(external&&req.method==='POST'&&!EXTERNAL_POST.includes(req.url))return end(403)
     if(req.method==='POST'&&POST_PATHS.includes(req.url)){
       const max=req.url==='/account-import'?262144:req.url==='/emergency'?65536:req.url==='/remedy'?512:256
@@ -218,7 +276,11 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
     }
     if(req.method!=='GET')return end(403)
     if(req.url==='/events'){
-      if(req.headers['sec-fetch-site']!=='same-origin'||clients.size>=12)return end(403)
+      if(req.headers['sec-fetch-site']!=='same-origin')return end(403)
+      if(clients.size>=streamCap){
+        res.setHeader('Content-Type','application/json')
+        return end(503,JSON.stringify({ok:false,code:'STREAM_LIMIT'}))
+      }
       res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Connection':'keep-alive'})
       res.write('retry: 2500\n\n')
       clients.add(res)
