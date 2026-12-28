@@ -852,7 +852,7 @@ async function inspectSealed(ctx,dir,file){
  const plan=await verifiedPlan(r),s=await summary(r)
  const report={batch:id.slice(0,12),status:s.status,dispatched:false,items:s.jobs.map(m=>({
     slot:m.slot,calls:m.calls,commitCount:m.commitCount,dirtyCount:m.dirtyCount,exit:m.exit,
-    sealed:!!m.sealed,gitAudit:m.gitAudit,completion:m.completion?.state,issue:m.error?.code,
+    notStarted:!!m.notStarted,sealed:!!m.sealed,gitAudit:m.gitAudit,completion:m.completion?.state,issue:m.error?.code,
     streamFailure:m.streamFailure,toolsPending:m.pendingTools,toolsUnmatched:m.unmatchedTools
  }))}
  if(r.successor){
@@ -864,6 +864,7 @@ async function inspectSealed(ctx,dir,file){
       !/^[a-f0-9]{64}$/.test(child.id))fail('BINDING_MISMATCH','接手工作区不符')
    const next=await verifiedPlan(child)
    report.successor=child.id.slice(0,12)
+   report.successorId=child.id
    report.baseChanged=child.head!==r.head
    if(child.repairOf===id){
      for(const [i,n] of child.repairedItems.entries()){
@@ -874,7 +875,7 @@ async function inspectSealed(ctx,dir,file){
        const path=join(state,child.id,after.slot+'.final')
        const m=fs.existsSync(path)?read(path).metrics:null
        item.takenBy=after.slot
-       item.takeoverAudit=m?.gitAudit||'pending'
+       item.takeoverAudit=m?.notStarted?'notStarted':m?.gitAudit||'pending'
      }
    }
    return {...report,blocked:'ALREADY_ASSIGNED'}

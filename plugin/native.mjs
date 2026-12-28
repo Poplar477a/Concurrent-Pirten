@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {readFileSync,writeFileSync} from 'node:fs'
-export const name='dsh-pirten-workspaces-v292'
+export const name='dsh-pirten-workspaces-v293'
 export const inject=['tools','workspaceRegistry','agentPresets','systemPrompt','agents']
 const hash=s=>createHash('sha256').update(s).digest('hex')
 function ownerOf(ctx,id){
@@ -205,7 +205,7 @@ export function apply(ctx,config={}){
  const service=spawn('C:\\Program Files\\nodejs\\node.exe',[join(dir,'dashboard.mjs')],{windowsHide:true,stdio:'ignore'})
  service.on('error',()=>{})
  ctx.effect(()=>()=>{if(service.exitCode===null&&!service.killed)service.kill()},'pirten: dashboard')
-  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.9.2',pid:process.pid,at:Date.now()}))
+  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.9.3',pid:process.pid,at:Date.now()}))
   return
  }
  registerTools(ctx,ctx.tools)

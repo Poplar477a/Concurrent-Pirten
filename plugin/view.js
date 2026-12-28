@@ -180,6 +180,7 @@ async function refresh(force=false,snapshot=null){
    const selected=batches.find(b=>b.id===id)
    let b=selected||batches[0]
    if(remedyId!==b?.id){
+     tracking=null
      remedyId=b?.id
      recovery=null
      $('remedyRows').replaceChildren()
@@ -201,6 +202,7 @@ async function refresh(force=false,snapshot=null){
      $('picker').replaceChildren(...options);$('picker').value=selected?.id||''
    }
    if(matches.length===1&&!$('remedy').hidden)$('inspectRemedy').click()
+   else if(tracking)void trackTakeover(tracking)
    const catalog=force||Date.now()-lastCatalog>10000?workspaceList():null
    const hist=force||Date.now()-lastHistory>48000?historyChart():null
    if(hist)lastHistory=Date.now()
@@ -236,9 +238,32 @@ if(location.port==='18734'){
  $('capacity').style.display='none'
  $('releaseTransport').style.display='none'
 }
-let remedyId,recovery
+let remedyId,recovery,tracking
+async function trackTakeover(info){
+ if(!info||info.loading||info!==tracking||remedyId!==info.id)return
+ info.loading=true
+ try{
+   const data=await api('/batch/'+info.next)
+   if(info!==tracking||info.id!==remedyId)return
+   const bySlot=new Map(data.rows.map(t=>[t.slot,t]))
+   const totals=new Map()
+   for(const [name,cell] of info.links){
+     const t=bySlot.get(name)
+     const state=t?.notStarted?'未启动':t?.gitAudit==='verified'?'Git 通过':t?.gitAudit==='review'?'待复核':
+       t?.running||t?.executorRunning?'运行中':t?.queued?'排队中':'待核实'
+     totals.set(state,(totals.get(state)||0)+1)
+     const line=[' → '+name,state,t?.calls!=null?t.calls+' 次':'',t?.dirtyCount?t.dirtyCount+' 个未提交文件':'',t?.error?.code].filter(Boolean).join(' · ')
+     if(cell.textContent!==line)cell.textContent=line
+   }
+   const title='已分配 '+info.links.length+' 项，'+[...totals].map(([state,n])=>state+' '+n).join('，')+'。禁止重复派发。'
+   if(info.status.textContent!==title)info.status.textContent=title
+ }catch{
+   if(info===tracking)info.status.textContent='接手进度暂不可用，已有数据可能过期。禁止重复派发。'
+ }finally{info.loading=false}
+}
 $('picker').onchange=()=>{
  recovery=null
+ tracking=null
  remedyId=undefined
  $('resumeRemedy').hidden=true
  refresh(true)
@@ -246,6 +271,7 @@ $('picker').onchange=()=>{
 $('inspectRemedy').onclick=async()=>{
  const id=remedyId
  if(!id)return
+ tracking=null
  recovery=null
  $('resumeRemedy').hidden=true
  $('inspectRemedy').disabled=true
@@ -261,12 +287,32 @@ $('inspectRemedy').onclick=async()=>{
    $('remedyMessage').textContent=next?'已有接手批次 '+next+'，已匹配 '+taken.length+' 项，其中 '+count+' 项通过 Git 审计。禁止重复派发。':
      result.receipt?'允许接续的原任务为 '+result.itemsToResume.join('、')+'。请先核实没有重复操作和未处理的外部影响。':
      '保留现场，暂不可接续。请检查交接、基线和派发状态。原因 '+result.blocked
+   const links=[]
    for(const t of result.items){
      const row=document.createElement('p')
      const label={verified:'Git 通过',review:'待复核',pending:'尚无终态'}
-     row.textContent=[t.slot,(t.calls??'未知')+' 次',t.issue||label[t.gitAudit]||'待核实',
-       t.takenBy?'→ '+t.takenBy+' · '+(label[t.takeoverAudit]||'待核实'):''].filter(Boolean).join('　')
+     row.textContent=[t.slot,t.notStarted?'未启动':(t.calls??'未知')+' 次',t.issue||label[t.gitAudit]||''].filter(Boolean).join('　')
+     if(t.takenBy){
+       const cell=document.createElement('span')
+       cell.textContent=' → '+t.takenBy+' · '+(label[t.takeoverAudit]||'待核实')
+       links.push([t.takenBy,cell])
+       row.append(cell)
+     }
      $('remedyRows').append(row)
+   }
+   if(next&&links.length){
+     const matches=current.batches.filter(b=>result.successorId?b.id===result.successorId:b.id.startsWith(next))
+     if(matches.length===1){
+       const link=document.createElement('a'),status=document.createElement('span')
+       link.href='/#'+matches[0].id
+       link.target='_blank'
+       link.rel='noopener'
+       link.textContent='查看接手批次 '+next
+       status.textContent='正在核对接手进度…'
+       $('remedyMessage').replaceChildren(link,'　',status)
+       tracking={id,next:matches[0].id,links,status}
+       void trackTakeover(tracking)
+     }
    }
    if(result.receipt){
      recovery={batch:id,receipt:result.receipt,validUntil:result.validUntil}

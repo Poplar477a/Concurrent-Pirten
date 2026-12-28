@@ -249,6 +249,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
  assert.equal((await externalRecovery(interrupted,consent)).error.code,'ALREADY_ASSIGNED')
  const sealed=await externalRecovery(interrupted)
  assert.equal(sealed.successor,child.slice(0,12))
+ assert.equal(sealed.successorId,child)
  assert.equal(sealed.items.find(row=>row.slot==='task7').takenBy,'task1')
  assert.equal(sealed.receipt,undefined)
  assert.equal(started.length,priorCount+1)
