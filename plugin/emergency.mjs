@@ -19,6 +19,19 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const sha256=text=>createHash('sha256').update(text).digest('hex')
 const safeJson=path=>{try{return JSON.parse(fs.readFileSync(path,'utf8'))}catch{return null}}
 
+function packagedBudgetHash(){
+ try{return sha256(fs.readFileSync(new URL('./budget.py',import.meta.url)))}catch{return null}
+}
+const budgetHash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)?value:null
+function governorInfo(packaged,container){
+ const packagedBudgetSha256=budgetHash(packaged),containerBudgetSha256=budgetHash(container)
+ const governorMatches=packagedBudgetSha256!==null&&packagedBudgetSha256===containerBudgetSha256
+ const governorNote=governorMatches?null:
+  (packagedBudgetSha256&&containerBudgetSha256?'容器预算脚本与插件不同，可能是旧版。':'预算脚本摘要不全，无法核对版本。')+
+  '阶段阈值以容器内脚本为准，不自动替换。'
+ return {packagedBudgetSha256,containerBudgetSha256,governorMatches,governorNote}
+}
+
 // ---------------------------------------------------------------------------
 // Sealed problem inventory (state snapshot; container verification is separate)
 // ---------------------------------------------------------------------------
@@ -89,7 +102,7 @@ export function validatePrompt(prompt){
  if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text))fail('INVALID_PROMPT','续问包含控制字符')
  return text
 }
-export function buildEmergencyPrompt({slot,task,acceptance,files,calls,peak,issues=[]}){
+export function buildEmergencyPrompt({slot,task,acceptance,files,calls,peak,issues=[],governorNote}){
  if(!/^[a-z][a-z0-9_-]{0,31}$/.test(slot))fail('INVALID_SLOT','无效槽位')
  const issueText=issues.filter(x=>!['below_18','not_sealed'].includes(x)).join('、')||'响应流中断或审计未通过'
  const goal=String(task||'').split('\n请先核对现有源码、测试入口与实际依赖')[0].trim().slice(0,1200)
@@ -108,7 +121,9 @@ export function buildEmergencyPrompt({slot,task,acceptance,files,calls,peak,issu
   '4. 清理 __pycache__ 等临时产物，只对通过验证的独占文件执行 scoped git commit（不改写已有提交、不操作远程仓库），并核对 git status 与提交内容。',
   '5. 将 HANDOFF-'+slot+'.md 改写为真实的五节交接（当前目标与验收标准、具体文件与符号、测试命令与真实结果、未完成事项与下一步、关键约束与已排雷结论），写明本会话累计调用次数。',
   '',
-  '节奏与边界：本会话累计调用目标 18 至 67 次真实调用（当前 '+calls+' 次）。52 次或 140K 限制输出，60 次或 160K 开始收尾，68 次或 180K 立即交接，75 次或 210K 只做 Git 收尾，86 次或 225K 保护停机。不要空调用、拆命令刷数、重复读文件或虚构结果；确有余下的验收缺口就在授权范围内继续补齐，完成且无缺口时如实汇报并结束。'
+  '节奏与边界：本会话累计调用目标 18 至 67 次真实调用（当前 '+calls+' 次）。'+
+  (governorNote||'52 次或 140K 限制输出，60 次或 160K 开始收尾，68 次或 180K 立即交接，75 次或 210K 只做 Git 收尾，86 次或 225K 保护停机。')+
+  '不要空调用、拆命令刷数、重复读文件或虚构结果；确有余下的验收缺口就在授权范围内继续补齐，完成且无缺口时如实汇报并结束。'
  ].join('\n')
 }
 export function parseDirty(text){
@@ -174,12 +189,12 @@ export async function sealedContainer(id,slot,{run=docker,state=defaultState}={}
  if(!['exited','created'].includes(status))fail(status==='running'?'CONTAINER_RUNNING':'CONTAINER_STATE','封存容器当前状态不允许启动')
  return {cid,loc,status,name:loc.name,image}
 }
-const slotReader=String.raw`import json,re,sys,subprocess,hashlib
+const slotReader=String.raw`import json,re,sys,subprocess,hashlib,os,stat
 from pathlib import Path
 home=Path(sys.argv[1]); work=Path(sys.argv[2]); tmp=Path(sys.argv[3]); rid=sys.argv[4] or ''; slot=sys.argv[5]
 out={'ok':True}
 def git(*args):
-    p=subprocess.run(['git','-C',str(work),*args],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+    p=subprocess.run(['git','--no-optional-locks','-C',str(work),*args],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
     return p.stdout.strip() if p.returncode==0 else ''
 files=sorted((home/'sessions').rglob('*.jsonl')) if (home/'sessions').is_dir() else []
 out['sessionFiles']=len(files)
@@ -229,7 +244,21 @@ if b.is_file() and not b.is_symlink():
     except Exception: out['budget']='invalid'
 out['head']=git('rev-parse','HEAD')
 out['dirty']=git('status','--porcelain=v1','--untracked-files=all')[:65536]
-out['runtime']={'budget':(tmp/'budget.py').is_file() and not (tmp/'budget.py').is_symlink(),'assignment':(tmp/'assignment.txt').is_file() and not (tmp/'assignment.txt').is_symlink()}
+runtime=out['runtime']={'budget':False,'budgetSha256':None,'assignment':(tmp/'assignment.txt').is_file() and not (tmp/'assignment.txt').is_symlink()}
+try:
+    governor=tmp/'budget.py'
+    info=governor.lstat()
+    runtime['budget']=stat.S_ISREG(info.st_mode)
+    limit=1024*1024
+    if runtime['budget'] and info.st_size<=limit:
+        with open(governor,'rb',opener=lambda path,flags: os.open(path,flags|os.O_NOFOLLOW|os.O_NONBLOCK)) as stream:
+            current=os.fstat(stream.fileno())
+            if os.path.samestat(info,current) and stat.S_ISREG(current.st_mode) and current.st_size<=limit:
+                data=stream.read(limit+1)
+                if len(data)==current.st_size:
+                    runtime['budgetSha256']=hashlib.sha256(data).hexdigest()
+except OSError:
+    pass
 out['hooks']=(home/'hooks.json').is_file() and not (home/'hooks.json').is_symlink()
 out['config']=(home/'config.toml').is_file() and not (home/'config.toml').is_symlink()
 h=work/('HANDOFF-'+slot+'.md')
@@ -396,20 +425,22 @@ export async function inspectEmergency(batch,slot,{state=defaultState,deps={}}={
    gitAudit:metrics.gitAudit??null,archived:!!metrics.archived,released:!!metrics.released,flags:metrics.flags||[],
    error:metrics.error?.code??null,streamFailure:metrics.streamFailure??null},
   container:{name:loc.name,status:'missing'},eligible:false}
+ let containerBudgetSha256=null
  try{
   const container=await backend.inspect(id,slot,state)
   report.container={name:container.name,id:container.cid,status:container.status}
-  if(container.status==='running'){report.blocked='CONTAINER_RUNNING';return report}
+  if(container.status==='running')fail('CONTAINER_RUNNING','封存容器仍在运行')
   await backend.start(container.name)
   try{
    const read=await backend.readSlot(container.cid,container.loc,slot,'')
+   containerBudgetSha256=read?.runtime?.budgetSha256
    const expectedHead=metrics.archived?metrics.commit:plan.head
    const range=await backend.gitRange(container.cid,container.loc,plan.head,read.head||'HEAD')
    const checked=validateSlotRead(read,{metrics,loc:container.loc,owned:task.owned_files,base:plan.head,expectedHead,range})
    report.session={id:checked.sessionId,calls:checked.calls}
    report.git={head:checked.head,expectedHead,recordStale:checked.recordStale,commitsFromBase:range.count,changedFromBase:checked.changedFromBase,dirtyFiles:checked.dirtyFiles}
    report.handoff=checked.handoff
-   report.budgetStage=typeof checked.budget==='object'?checked.budget.stage??null:null
+   report.budgetStage=checked.budget?.stage??null
    report.eligible=true
    report.blocked=null
   }finally{await backend.stop(container.name)}
@@ -418,16 +449,17 @@ export async function inspectEmergency(batch,slot,{state=defaultState,deps={}}={
   report.blocked=error.code||'EMERGENCY_BLOCKED'
   report.detail=redact(error.message)
  }
- return report
+ return {...report,...governorInfo(packagedBudgetHash(),containerBudgetSha256)}
 }
 export async function runEmergency({batch,slot,prompt,state=defaultState,deps={}}={}){
  const now=Date.now()
  const target=await loadTarget(state,batch,slot,deps)
  const backend=makeBackend(deps)
  const {id,plan,metrics,final,task,account,provider,loc}=target
- const text=prompt!==undefined&&prompt!==null?validatePrompt(prompt):
-  buildEmergencyPrompt({slot,task:task.task,acceptance:task.acceptance,files:task.owned_files,calls:metrics.calls,peak:metrics.peakInput,issues:sealedIssues(metrics,final.result?.exit)})
- const promptSha=sha256(text),runId=randomBytes(16).toString('hex')
+ const defaultPrompt=governorNote=>buildEmergencyPrompt({slot,task:task.task,acceptance:task.acceptance,files:task.owned_files,
+  calls:metrics.calls,peak:metrics.peakInput,issues:sealedIssues(metrics,final.result?.exit),governorNote})
+ let text=prompt!=null?validatePrompt(prompt):defaultPrompt()
+ const runId=randomBytes(16).toString('hex')
  let record,occupiedCount=0
  await withLock(state,async()=>{
   const current=policy(state)
@@ -436,8 +468,8 @@ export async function runEmergency({batch,slot,prompt,state=defaultState,deps={}
    fail('EMERGENCY_BUSY','紧急修复并发已满（上限 '+current.limit+'，占用 '+occupiedNow+'），等待已有任务完成后再试')
   occupiedCount=occupiedNow+1
   record={runId,batch:id,batchShort:id.slice(0,12),slot,container:loc.name,workdir:loc.dir,account,provider,
-   baseHead:plan.head,ownedFiles:task.owned_files,promptSha256:promptSha,promptBytes:Buffer.byteLength(text),
-   promptSource:prompt!==undefined&&prompt!==null?'operator':'default',phase:'reserved',createdAt:now,updatedAt:now,
+   baseHead:plan.head,ownedFiles:task.owned_files,promptSha256:sha256(text),promptBytes:Buffer.byteLength(text),
+   promptSource:prompt!=null?'operator':'default',phase:'reserved',createdAt:now,updatedAt:now,
    policy:{rev:current.rev,account:current.account,limit:current.limit,occupiedBefore:occupiedNow}}
   saveRecord(state,record)
  })
@@ -447,9 +479,15 @@ export async function runEmergency({batch,slot,prompt,state=defaultState,deps={}
   if(container.status==='running')fail('CONTAINER_RUNNING','封存容器仍在运行，等待其退出后再修复')
   await backend.start(container.name);started=true
   const read=await backend.readSlot(container.cid,container.loc,slot,runId)
+  Object.assign(record,governorInfo(packagedBudgetHash(),read?.runtime?.budgetSha256))
   const expectedHead=metrics.archived?metrics.commit:plan.head
   const range=await backend.gitRange(container.cid,container.loc,plan.head,read.head||'HEAD')
   const checked=validateSlotRead(read,{metrics,loc:container.loc,owned:task.owned_files,base:plan.head,expectedHead,range})
+  if(record.promptSource==='default'&&record.governorNote){
+   text=defaultPrompt(record.governorNote)
+   record.promptSha256=sha256(text)
+   record.promptBytes=Buffer.byteLength(text)
+  }
   const promptPath=loc.tmp+'/emergency-'+runId+'.prompt',runnerPath=loc.tmp+'/emergency-'+runId+'.sh'
   await backend.input(['exec','-i',container.cid,'sh','-ec','umask 077; set -C; cat > "$1"','sh',promptPath],text)
   await backend.input(['exec','-i',container.cid,'sh','-ec','umask 077; set -C; cat > "$1"','sh',runnerPath],runnerScript(loc,checked.sessionId,runId))
@@ -598,7 +636,8 @@ export function reconcileEmergency({state=defaultState,batch,slot}={}){
    if(fs.lstatSync(dir).isDirectory())sealed=readJsonState(join(dir,slot+'.final'),'final').metrics
   }catch{} // A missing or damaged final leaves the sealed columns unknown.
   for(const run of runs){
-   rows.push({batch,slot,runId:run.runId,phase:run.phase,
+   // Compare the scripts observed at launch, even if the plugin has since changed.
+   rows.push({batch,slot,runId:run.runId,phase:run.phase,...governorInfo(run.packagedBudgetSha256,run.containerBudgetSha256),
     sealedCalls:sealed?.calls??null,emergencyCalls:run.callsAfter??run.callsObserved??null,
     sealedCommit:sealed?.commit??null,emergencyCommit:run.commitAfter??run.commitObserved??null,
     sidecarPresent:sidecar?.runId===run.runId,updatedAt:run.updatedAt??run.finishedAt??null})

@@ -367,7 +367,7 @@ async function loadEmergency(){
      p.textContent=['修复 '+String(r.runId||'').slice(0,8),r.slot,r.phase,r.exit!=null?'exit '+r.exit:'',
        r.callsBefore!=null?'调用 '+r.callsBefore+(r.callsAfter!=null?' → '+r.callsAfter:''):'',
        r.sessionPreserved===false?'会话文件变化':'',r.outsideFiles?.length?'越界 '+r.outsideFiles.length+' 个文件':'',
-       r.note||''].filter(Boolean).join(' · ')
+       r.governorNote,r.note||''].filter(Boolean).join(' · ')
      runs.append(p)
    }
  }catch{$('emergencyMessage').textContent='无法读取封存会话清单。'}
@@ -388,6 +388,7 @@ $('emergencyRows').addEventListener('click',async e=>{
      $('emergencyMessage').textContent=r.eligible
        ?('可修复：会话 '+r.session?.id+'，实际调用 '+r.session?.calls+' 次；'+(r.git?.recordStale?'封存记录落后于容器，但改动均在独占清单内；':'')+'未提交文件 '+r.git?.dirtyFiles?.length+' 个')
        :('不可修复：'+(r.blocked||'未知')+(r.detail?' · '+r.detail:''))
+     if(r.governorMatches===true||r.governorNote)$('emergencyMessage').textContent+=' · '+(r.governorNote||'预算脚本版本一致')
    }catch{$('emergencyMessage').textContent='现场核对失败，保留封存状态。'}
    finally{btn.disabled=false}
    return

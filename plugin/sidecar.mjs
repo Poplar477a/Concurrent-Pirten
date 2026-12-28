@@ -8,6 +8,7 @@ export const validBatch=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(va
 export const validSlot=value=>typeof value==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(value)
 const count=z.number().int().nonnegative().safe()
 const commit=z.string().regex(/^[a-f0-9]{40}$/)
+const sha256=z.string().regex(/^[a-f0-9]{64}$/)
 // Keep the same allowlist on both sides of the file boundary. A run record
 // can also contain paths, session IDs and other details that don't belong here.
 const schema=z.object({
@@ -16,7 +17,8 @@ const schema=z.object({
  callsBefore:count,callsAfter:count,peakBefore:count.optional(),peakAfter:count,
  commitBefore:commit,commitAfter:commit,commitsAdded:count,
  outsideFiles:z.tuple([]),sessionPreserved:z.literal(true),handoffUpdated:z.boolean().nullable(),
- handoffSha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+ handoffSha256:sha256.optional(),
+ packagedBudgetSha256:sha256.nullish(),containerBudgetSha256:sha256.nullish(),
  budgetStage:z.enum(['normal','warn','finish','handoff','commit','stop','invalid']).optional()
 }).refine(data=>data.callsAfter>=data.callsBefore)
 
