@@ -37,11 +37,26 @@ export function registerAccount(item,rev,dir=root){
   return save(doc,dir)
  })
 }
+export function activeEmergencyCount(dir,now=Date.now()){
+ const path=join(dir,'emergency')
+ let entries,count=0
+ try{entries=fs.readdirSync(path,{withFileTypes:true})}catch(e){if(e.code==='ENOENT')return 0;throw e}
+ for(const entry of entries){
+  if(!entry.isFile()||!entry.name.endsWith('.json'))continue
+  let record
+  try{record=JSON.parse(fs.readFileSync(join(path,entry.name),'utf8'))}catch{continue}
+  if(!record||typeof record!=='object'||Array.isArray(record))continue
+  if((record.phase==='reserved'||record.phase==='launched')&&
+    Number.isFinite(record.createdAt)&&now-record.createdAt<45*60*1000)count++
+ }
+ return count
+}
 export function switchAccount({id,rev},dir=root){
  return locked(dir,()=>{
   const doc=profiles(dir)
   if(doc.rev!==rev||!doc.accounts.some(a=>a.id===id)||seats(dir).length||fs.existsSync(join(dir,'active')))return null
   if(fs.readdirSync(dir).some(name=>/^[a-f0-9]{64}$/.test(name)&&fs.existsSync(join(dir,name,'plan.json'))&&!fs.existsSync(join(dir,name,'outcome.json'))))return null
+  if(activeEmergencyCount(dir)>0)return null
   doc.account=id
   return save(doc,dir)
  })
@@ -68,6 +83,7 @@ export function updateLimit({limit,rev,confirmQuota},dir=root){
    const doc=profiles(dir)
    const a=doc.accounts.find(item=>item.id===old.account)
    if(a.id==='developer'&&limit>2)return null
+   if(activeEmergencyCount(dir)>limit)return null
    a.limit=limit
    a.confirmed=Math.max(a.confirmed,limit)
    return save(doc,dir)
