@@ -96,7 +96,7 @@ def payload(data,job,slot,mode,smoke):
         for name in ["budget.py","check_calls.py"]:add(name,(HERE/name).read_bytes())
         add("home/config.toml",(HERE.parent/"profiles/worker.toml").read_bytes())
         for name,dest in [("worker-AGENTS.md","AGENTS.md"),("worker-SKILL.md","skills/session-handoff/SKILL.md")]:
-            text=(HERE/name).read_text(encoding="utf8").replace("{{SLOT}}",slot).replace("DSH","Codex 主会话")
+            text=(HERE/name).read_text(encoding="utf8").replace("{{SLOT}}",slot)
             interpreter="python3" if mode=="docker" or os.name!="nt" else "python"
             text=text.replace("python3 /opt/pirten-runtime/check_calls.py",interpreter+" ../check_calls.py")
             add("home/"+dest,text.encode())
