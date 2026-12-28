@@ -242,7 +242,12 @@ test('coordinator routes immutable successors, survives a cap change and does no
  assert.equal(read(base).head,oldHead)
  regression=true
  const only={request:'只合并已验收部分，不调用模型'}
- assert.equal((await recover('resume',only)).error.code,'STATUS_ONLY')
+ const mergeGuidance=await recover('resume',only)
+ assert.equal(mergeGuidance.dispatched,false)
+ assert.equal(mergeGuidance.error,undefined)
+ assert.ok(mergeGuidance.warnings.some(w=>w.code==='STATUS_ONLY'),JSON.stringify(mergeGuidance))
+ assert.ok(mergeGuidance.warnings.some(w=>w.code==='NO_AUTHORITY'||w.code==='REVIEW_ONLY'),JSON.stringify(mergeGuidance))
+ assert.equal(started.length,priorCount)
  const mergedResult=await recover('merge',only)
  assert.equal(mergedResult.recovery.merged,19,JSON.stringify(mergedResult.error))
  assert.equal(read(base).head,merged(interrupted).head)

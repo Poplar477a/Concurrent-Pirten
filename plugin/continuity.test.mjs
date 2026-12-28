@@ -198,7 +198,7 @@ test('time reminders do not erase a valid preview, real messages invalidate it',
 })
 
 import {groupIntent,groupLayout,capacity} from './mediation.mjs'
-import {authorize} from './coordinator.mjs'
+import {authorize,intentWarnings} from './coordinator.mjs'
 test('group count multiplies width exactly once, preserving lower ceilings',()=>{
  for(const msg of ['我期望的是一次性以4个一组并发8组','每组4个，同时启动8组','8组并发，每组4项','一次性以四个一组并发八组','4个任务一组，并发8组']){
    assert.equal(capacity(msg),32,msg)
@@ -210,8 +210,10 @@ test('group count multiplies width exactly once, preserving lower ceilings',()=>
  assert.equal(capacity('准许修改，继续推进重写项目，每批4项'),4)
  assert.throws(()=>groupIntent('每组5个，同时启动8组'),{code:'GROUP_CONFLICT'})
  assert.throws(()=>groupIntent('每组4个，同时启动8组，分批串行'),{code:'GROUP_CONFLICT'})
- for(const msg of ['只预检开发任务，4个一组并发8组','开发任务4个一组并发8组的进度怎么样','我期望的是一次性以4个一组并发8组'])
-   assert.throws(()=>authorize('develop',msg,1,{},32))
+ for(const [msg,code] of [['只预检开发任务，4个一组并发8组','STATUS_ONLY'],['开发任务4个一组并发8组的进度怎么样','STATUS_ONLY'],['我期望的是一次性以4个一组并发8组','REVIEW_ONLY']]){
+   assert.doesNotThrow(()=>authorize('develop',msg,1,{},32))
+   assert.ok(intentWarnings('develop',msg,1,{},32).some(w=>w.code===code),msg)
+ }
 })
 test('explicit groups support fewer independent tasks and respect account cap',()=>{
  const request='准许修改，继续推进重写项目，一次性以4个一组并发8组'

@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
 import {planNext,preflight,capacity,query,reviews,diagnosis} from './mediation.mjs'
-import {authorize,planTasks} from './coordinator.mjs'
+import {authorize,intentWarnings,planTasks} from './coordinator.mjs'
 import {rollup,notifyWhenDone,monitor} from './supervision.mjs'
 const hash=s=>createHash('sha256').update(s).digest('hex')
 const session=hash('test'),workspace=hash('ws'),r={session,workspace,project:'zone-'+session.slice(0,28)}
@@ -14,12 +14,17 @@ const review='检查 MAA 最小改动如何支持 NPU'
 test('normal work splits within explicit limits and does not grant implementation',()=>{
  authorize('review',review,1,r,3)
  authorize('develop','请排查并修复运行报错',1,r,3)
- assert.throws(()=>authorize('develop',review,1,r,2))
- assert.throws(()=>authorize('review',review+'只用一个代理',1,r,2))
- assert.throws(()=>authorize('review',review+'，不派发',1,r,2))
+ assert.doesNotThrow(()=>authorize('develop',review,1,r,2))
+ assert.ok(intentWarnings('develop',review,1,r,2).some(w=>w.code==='REVIEW_ONLY'))
+ assert.throws(()=>authorize('review',review+'只用一个代理',1,r,2),{code:'FANOUT'})
+ assert.doesNotThrow(()=>authorize('review',review+'，不派发',1,r,2))
+ assert.ok(intentWarnings('review',review+'，不派发',1,r,2).some(w=>w.code==='STATUS_ONLY'))
  authorize('develop','请实现功能',1,r,12)
  assert.equal(capacity('并行开到16个，最多２路'),2)
- for(const input of ['只做分工预检','只给方案','只要计划','别启动代理','dry run'])assert.throws(()=>authorize('review',review+input,1,r,2))
+ for(const input of ['只做分工预检','只给方案','只要计划','别启动代理','dry run']){
+  assert.doesNotThrow(()=>authorize('review',review+input,1,r,2))
+  assert.ok(intentWarnings('review',review+input,1,r,2).some(w=>w.code==='STATUS_ONLY'),input)
+ }
  assert.equal(capacity('确认',true),32)
 })
 test('independent review reports and preview without dispatch',()=>{
@@ -118,12 +123,15 @@ test('explicit work with a concurrency budget remains authorized in the same rev
    assert.equal(capacity(job+phrase),32)
    authorize('develop',job+phrase,5,r,32)
  }
- for(const phrase of ['并发数量32，先试跑','并发数量32可以吗？','并发数量32，查看进度','并发数量32，先等等','并发数量32，不派发','并发数量32，最多2路']){
-   assert.throws(()=>authorize('develop',job+phrase,5,r,32))
+ for(const phrase of ['并发数量32，先试跑','并发数量32可以吗？','并发数量32，查看进度','并发数量32，先等等','并发数量32，不派发']){
+  assert.doesNotThrow(()=>authorize('develop',job+phrase,5,r,32))
+  assert.ok(intentWarnings('develop',job+phrase,5,r,32).some(w=>w.code==='STATUS_ONLY'),phrase)
  }
+ assert.throws(()=>authorize('develop',job+'并发数量32，最多2路',5,r,32),{code:'FANOUT'})
  authorize('develop',job+'并发数量32继续原任务，'+job+'并发数量32',5,r,32)
- assert.throws(()=>authorize('develop',job+'并发数量32继续原任务，'+job+'并发数量2',5,r,32))
- assert.throws(()=>authorize('develop','并发数量32',5,r,32))
+ assert.throws(()=>authorize('develop',job+'并发数量32继续原任务，'+job+'并发数量2',5,r,32),{code:'FANOUT'})
+ assert.doesNotThrow(()=>authorize('develop','并发数量32',5,r,32))
+ assert.ok(intentWarnings('develop','并发数量32',5,r,32).some(w=>w.code==='REVIEW_ONLY'))
 })
 
 import {dispatchWidth} from './mediation.mjs'

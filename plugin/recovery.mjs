@@ -59,8 +59,6 @@ export function selection(r,s,plan,manual){
 export function checkRecoveryRequest(ctx,r,selected,active,plan,head){
  if(!Number.isSafeInteger(r.dispatchedTurn)||(!ctx.maintenance&&(ctx.turn<=r.dispatchedTurn||ctx.lastCancellation>=r.dispatchedTurn&&
    !/明确授权|重新授权|准许修改|授权恢复/.test(ctx.request))))blocked('需要中断之后新的开发授权，不能在原轮次复投')
- if(ctx.action==='recover'&&ctx.args?.mode==='resume'&&/(只|仅)(?:验证并|复测并)?合并/.test(ctx.request))
-  fail('STATUS_ONLY','本轮仅允许合并')
  if(head!==(r.published?r.next.head:r.head))fail('STALE_BASE','工作区基线变化，请重新核对差异和独占文件')
  if(active.account!==plan.scope.account||active.provider!==plan.scope.provider)fail('ACCOUNT_CHANGED','账号已变化，禁止跨账号接续')
  if(selected.failed.length>active.limit)fail('GROUP_CAPACITY','当前并发上限不足以恢复全部失败项')

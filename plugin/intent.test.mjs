@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto'
 import {contextOf,workspaceGuard,protectAgent,runTool,recoverContext} from './native.mjs'
 import {requestIntent,stageDecision} from './intent.mjs'
 import {processSource,readSync,showSync,sourceActivity} from './source-job.mjs'
-import {routeSource,authorize,nextAction} from './coordinator.mjs'
+import {routeSource,authorize,intentWarnings,nextAction} from './coordinator.mjs'
 
 const text='拉取MAA源码并配置构建工具，准备研究当前MAA最小代码改动实现Intel NPU加速的支持路径'
 const hash=s=>createHash('sha256').update(s).digest('hex')
@@ -168,7 +168,10 @@ test('one bounded recovery for interrupted Git transport, none for rate limits o
 
 test('brief progress requests do not authorize a second model job',()=>{
  for(const r of ['继续','继续，先检查隔离工作区是否正常创建','检查刚才的准备结果，确认工作区与构建工具是否就绪。只查已有记录。']){
-   for(const action of ['review','develop'])assert.throws(()=>authorize(action,r,2,{},1),{code:'STATUS_ONLY'})
+   for(const action of ['review','develop']){
+     assert.doesNotThrow(()=>authorize(action,r,2,{},1))
+     assert.ok(intentWarnings(action,r,2,{},1).some(w=>w.code==='STATUS_ONLY'),r)
+   }
    assert.equal(requestIntent({...ctx,request:r,priorMAA:true,priorFetch:true,priorBuild:true}).source,false)
  }
  assert.equal(requestIntent({...ctx,request:'拉取源码',priorMAA:true,priorBuild:true,priorFetch:true}).setup,true)
@@ -218,7 +221,7 @@ test('follow-up uses audited Git head and a distinct private copy in the same DS
  for(const change of [{turn:1},{request:'old'},{action:'status'}])assert.equal(nextAction(r,{...ctx,...change},s),null)
  for(const change of [{diverged:true},{published:false},{recycled:true}])assert.equal(nextAction({...r,...change},ctx,s),null)
  for(const change of [{status:'pending'},{pause:{}},{jobs:[]}])assert.equal(nextAction(r,ctx,{...s,...change}),null)
- assert.throws(()=>nextAction(r,{...ctx,action:'develop',request:'继续'},s))
+ assert.equal(nextAction(r,{...ctx,action:'develop',request:'继续'},s),null)
 })
 
 test('hot update recovers only an unsubmitted context error and never resubmits post-dispatch failures',async()=>{
@@ -247,7 +250,10 @@ test('a completed review can start a new pilot with a distinct zone in the origi
  const s={status:'finished',jobs:[{exit:0,archived:true,sealed:true,gitAudit:'verified'}]}
  assert.notEqual(nextAction(r,ctx,s).record.project,r.project)
  assert.equal(nextAction(r,ctx,{...s,status:'pending'}),null)
- assert.throws(()=>authorize('develop','开发完成了吗？',2,r,1))
+ assert.doesNotThrow(()=>authorize('develop','开发完成了吗？',2,r,1))
+ assert.ok(intentWarnings('develop','开发完成了吗？',2,r,1).some(w=>w.code==='STATUS_ONLY'))
+ assert.equal(nextAction(r,{...ctx,action:'develop',request:'继续'},s),null)
+ assert.ok(intentWarnings('develop','继续',2,r,1).some(w=>w.code==='STATUS_ONLY'))
 })
 
 test('public sources follow the real two-repository research request, without MAA setup',async t=>{
@@ -280,4 +286,46 @@ test('invalid sources, prohibited operations and ambiguous remote lists never st
    assert.equal(stageDecision('sync',{...ctx,request},{}),'NO_SOURCE_REQUEST',request)
  }
  assert.equal(requestIntent({request:'拉取 '+url+' 不要派发'}).onlyPreparation,true)
+})
+test('natural-language analysis and cancellation requests are advisory warnings, not errors',()=>{
+ const cases=[
+  ['检查一下上次原会话为什么补发失败','review','NOT_REVIEW'],
+  ['帮我分析原会话恢复失败的日志','develop','REVIEW_ONLY'],
+  ['复核原会话的补发实现有没有 bug','develop','REVIEW_ONLY'],
+  ['给 task 列表补足验收调用次数','develop','REVIEW_ONLY'],
+  ['继续在原会话里补足轮数','review','NOT_REVIEW'],
+  ['请继续推进 mobile-kb 剩余任务','review','NOT_REVIEW'],
+  ['不要派发，只预检','develop','STATUS_ONLY'],
+  ['不要派发，只预检','develop','NO_AUTHORITY'],
+  ['只做分工预检','review','STATUS_ONLY'],
+  ['取消，继续推进开发','develop','NO_AUTHORITY']
+ ]
+ for(const [request,action,code] of cases){
+  assert.doesNotThrow(()=>authorize(action,request,5,{},2),request)
+  const warnings=intentWarnings(action,request,5,{},2)
+  assert.ok(Array.isArray(warnings)&&warnings.some(w=>w.code===code),request+' -> '+JSON.stringify(warnings))
+  for(const w of warnings){
+   assert.equal(typeof w.message,'string')
+   assert.ok(w.message.length>0)
+   assert.doesNotMatch(w.message,/已授权|允许启动|准许执行/)
+  }
+ }
+ for(const [request] of cases)for(const action of ['develop','review','check'])assert.doesNotThrow(()=>authorize(action,request,5,{},2),request)
+})
+test('ambiguous source requests return guidance instead of dispatching on old snapshots',async t=>{
+ const {dir,file,r}=tmp(t)
+ const launch=async()=>{throw Error('launch must not be called')}
+ const sync=await routeSource({...ctx,action:'sync',request:'拉取XYZ源码'},dir,file,r,launch)
+ assert.equal(sync.ok,false)
+ assert.equal(sync.status,'source_required')
+ assert.equal(sync.dispatched,false)
+ assert.equal(sync.error.code,'NO_SOURCE_REQUEST')
+ assert.match(sync.next,/不要猜测远端|只汇报/)
+ const url='https://github.com/example/project'
+ const review=await routeSource({...ctx,action:'develop',request:'例如研究'+url},dir,file,r,launch)
+ assert.equal(review.ok,false)
+ assert.equal(review.status,'source_required')
+ assert.equal(review.dispatched,false)
+ assert.equal(review.error.code,'NO_SOURCE_REQUEST')
+ assert.deepEqual(review.urls,[url])
 })

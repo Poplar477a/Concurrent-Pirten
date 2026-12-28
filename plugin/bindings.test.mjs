@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto'
 import {bindingStats} from './bindings.mjs'
 import {bindAgents,contextOf} from './native.mjs'
 import {capacity,preflight,reviews} from './mediation.mjs'
-import {authorize,planTasks} from './coordinator.mjs'
+import {authorize,intentWarnings,planTasks} from './coordinator.mjs'
 import {stageDecision} from './intent.mjs'
 const hash=s=>createHash('sha256').update(s).digest('hex')
 function agent(id,origin='user'){
@@ -80,7 +80,8 @@ test('preflight only then two parallel reviews in the same conversation',()=>{
  const session=hash('existing'),r={session,project:'zone-'+session.slice(0,28)}
  const topics=['核对推理后端与 Rust 边界','复核跨平台构建及推理回退路径']
  assert.equal(stageDecision('sync',{request,turn:1},r),'SYNC')
- assert.throws(()=>authorize('review',request,1,r,2),{code:'STATUS_ONLY'})
+ assert.doesNotThrow(()=>authorize('review',request,1,r,2))
+ assert.ok(intentWarnings('review',request,1,r,2).some(w=>w.code==='STATUS_ONLY'))
  const plan=preflight(r,{topics},request,32,planTasks)
  assert.equal(plan.count,2)
  assert.equal(plan.dispatched,false)
@@ -90,7 +91,8 @@ test('preflight only then two parallel reviews in the same conversation',()=>{
  assert.equal(capacity('三十二路复核'),32)
  authorize('review',follow,2,r,2)
  assert.throws(()=>authorize('review',follow,2,r,3))
- assert.throws(()=>authorize('develop',follow,2,r,2),{code:'REVIEW_ONLY'})
+ assert.doesNotThrow(()=>authorize('develop',follow,2,r,2))
+ assert.ok(intentWarnings('develop',follow,2,r,2).some(w=>w.code==='REVIEW_ONLY'))
  assert.equal(planTasks(r.project,reviews(session,follow,topics)).tasks.length,2)
 })
 

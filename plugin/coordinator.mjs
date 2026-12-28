@@ -51,29 +51,74 @@ export function planTasks(project,jobs){
  return w
 }
 const denied=/(?:无需执行|不能执行|不必|不需要|勿|别做|终止|不派发|不调用|不运行|不执行|别执行|不测试|不开发|不修改|不改动|不写入|只问|仅询问|不授权|先停|不要|不许|取消|暂缓|先别|停止|禁止|暂不|不再|不得|别再|不用|无需|不允许|不确认|不同意|先不|拒绝|只(?:做|需要)?分析|仅讨论|do not|don't|cancel)/i
-export function authorize(action,request,turn,r,n){
- if(['check','review','develop'].includes(action)&&/(?:command[ -]?code|不(?:要|用|走|允许|调用|使用)?\s*pirten)/i.test(request))fail('PROVIDER_CONFLICT','隔离工作仅使用 Pirten，不自动切换或代投其他平台')
- if(['check','review','develop'].includes(action)&&(dispatchInquiry(request)||/(?:只|仅|先)(?:做|给|到|要|看|进行|输出|制定|提供|列出)?(?:派发|分工|拆分|任务|开发|复核)?(?:预检|方案|计划|规划|分工|拆分)|(?:不|勿|别)(?:要|再)?(?:派发|下发|重派|开工|启动|跑代理)|dry[ -]?run/i.test(request)))fail('STATUS_ONLY','本轮未授权启动新工作','只核对已有进度或直接回答')
+const statusOnlyPattern=/(?:只|仅|先)(?:做|给|到|要|看|进行|输出|制定|提供|列出)?(?:派发|分工|拆分|任务|开发|复核)?(?:预检|方案|计划|规划|分工|拆分)|(?:不|勿|别)(?:要|再)?(?:派发|下发|重派|开工|启动|跑代理)|dry[ -]?run/i
+const statusCheckPattern=/(?:工作区|隔离区|准备结果|构建工具|编译环境|取源|拉取|同步).{0,16}(?:状态|情况|正常|创建|就绪|准备好|完成|成功|可用)|(?:检查|确认|看看|查询|查看|只查).{0,12}(?:工作区|隔离区|准备结果|已有记录)/
+const briefContinuationPattern=/^\s*(?:继续|好的?|接着|继续执行|继续推进|下一步|可以)[。！!\s]*$/u
+const previewOrderPattern=/(?:只|仅|先)(?:做|给|到|要|看|进行|输出|制定|提供|列出)?(?:派发|分工|拆分|任务|开发|复核)?(?:预检|方案|计划|规划|分工|拆分)|(?:不|勿|别)(?:要|再)?(?:派发|下发|重派|开工|启动|跑代理)|dry[ -]?run/i
+const checkRunPattern=/(运行|执行|启动|进行|开始|并发|测试一下|请测试|跑)/i
+const checkTopicPattern=/(测试|压测|验证|回归|test)/i
+const checkPluginPattern=/(插件|plugin)/i
+const checkExcludedPattern=/(如何|怎么|示例|假设|举例|上次|状态|进度)/
+const reviewTopicPattern=/(检查|分析|研究|验证|支持|评估|排查|实现|定位|复核|审查|review|investigate)/i
+const reviewExcludedPattern=/(举例|例如|比如|进度|状态|上次|历史|演示|规则讨论|怎么使用|禁止派发|不派发|不执行|不调用)/
+const recycleConfirmPattern=/^\s*(?:确认|同意|可以|请回收|请清理|回收|清理)(?:本次|当前|工作区|副本|回收|清理|容器|会话|的|并|[。！! ，,])*$/u
+const providerConflictPattern=/(?:command[ -]?code|不(?:要|用|走|允许|调用|使用)?\s*pirten)/i
+// Natural-language heuristics are advisory only. They describe what the wording
+// appears to ask for so callers can surface guidance without throwing.
+export function intentWarnings(action,request,turn,r={},n){
+ const warnings=[]
+ const text=typeof request==='string'?request:''
+ const state=r??{}
+ const add=(code,message,next)=>{const item=next===undefined?{code,message}:{code,message,next};warnings.push(item)}
+ if(['check','review','develop'].includes(action)&&providerConflictPattern.test(text))
+   add('PROVIDER_CONFLICT','隔离工作仅使用 Pirten，不自动切换或代投其他平台','如用户明确要求其他平台，请先确认；隔离任务只调用 Pirten 工具')
+ if(['check','review','develop'].includes(action)&&(dispatchInquiry(text)||statusOnlyPattern.test(text)))
+   add('STATUS_ONLY','本轮未授权启动新工作','只核对已有进度或直接回答')
  if(['review','develop'].includes(action)){
-   if(/^\s*(?:继续|好的?|接着|继续执行|继续推进|下一步|可以)[。！!\s]*$/u.test(request)&&!r.blank)fail('STATUS_ONLY','本轮仅接续已有进度','直接读取已有准备和审计状态，不启动额外任务')
-   if(/(?:工作区|隔离区|准备结果|构建工具|编译环境|取源|拉取|同步).{0,16}(?:状态|情况|正常|创建|就绪|准备好|完成|成功|可用)|(?:检查|确认|看看|查询|查看|只查).{0,12}(?:工作区|隔离区|准备结果|已有记录)/.test(request))fail('STATUS_ONLY','仅检查已有工作','使用 pirten_workspace 或 pirten_status，不重新取源或派发')
+   if(briefContinuationPattern.test(text)&&!state.blank)
+     add('STATUS_ONLY','本轮仅接续已有进度','直接读取已有准备和审计状态，不启动额外任务')
+   if(statusCheckPattern.test(text))
+     add('STATUS_ONLY','仅检查已有工作','使用 pirten_workspace 或 pirten_status，不重新取源或派发')
  }
- if(action==='check'&&n===32&&!/(压测|压力测试|并发回归|并发测试)/.test(request))fail('CHECK_SCOPE','需要明确的并发测试要求')
- if(!request.trim()||denied.test(action==='review'?request.replace(/(?:请勿|不要|不得|禁止|不)(?:修改|写入|改动|改|开发)(?:业务)?(?:文件|代码|源码)?/g,'只读'):request))fail('NO_AUTHORITY','当前用户意图未授权此操作','仅分析需求或查询状态')
- if(action==='check'&&(!/(运行|执行|启动|进行|开始|并发|测试一下|请测试|跑)/i.test(request)||!/(测试|压测|验证|回归|test)/i.test(request)||!/(插件|plugin)/i.test(request)||/(如何|怎么|示例|假设|举例|上次|状态|进度)/.test(request)))fail('CHECK_NOT_REQUESTED','需要明确的插件测试要求')
- if(action==='review'&&(!/(检查|分析|研究|验证|支持|评估|排查|实现|定位|复核|审查|review|investigate)/i.test(request)||/(举例|例如|比如|进度|状态|上次|历史|演示|规则讨论|怎么使用|禁止派发|不派发|不执行|不调用)/.test(request)))fail('NOT_REVIEW','本轮没有明确复核意图')
- if(action==='sync'&&!requestIntent({request},r).source)fail('NO_SOURCE_REQUEST','本轮没有明确的取源要求')
- if(action==='recycle'&&(!r.preview||turn!==r.preview+1||!/^\s*(?:确认|同意|可以|请回收|请清理|回收|清理)(?:本次|当前|工作区|副本|回收|清理|容器|会话|的|并|[。！! ，,])*$/u.test(request)))fail('PREVIEW_REQUIRED','需先预览，再单独确认回收')
+ if(action==='check'&&n===32&&!/(压测|压力测试|并发回归|并发测试)/.test(text))
+   add('CHECK_SCOPE','需要明确的并发测试要求','仅当用户明确要求插件 32 并发压测时才扩大规模')
+ if(!text.trim()||denied.test(action==='review'?text.replace(/(?:请勿|不要|不得|禁止|不)(?:修改|写入|改动|改|开发)(?:业务)?(?:文件|代码|源码)?/g,'只读'):text))
+   add('NO_AUTHORITY','当前用户意图未授权此操作','仅分析需求或查询状态')
+ if(action==='check'&&(!checkRunPattern.test(text)||!checkTopicPattern.test(text)||!checkPluginPattern.test(text)||checkExcludedPattern.test(text)))
+   add('CHECK_NOT_REQUESTED','需要明确的插件测试要求','仅在用户明确要求运行插件测试或压测时执行')
+ if(action==='review'&&(!reviewTopicPattern.test(text)||reviewExcludedPattern.test(text)))
+   add('NOT_REVIEW','本轮没有明确复核意图','先确认用户是否要求复核；否则只回答或查询状态')
+ if(action==='sync'&&!requestIntent({request:text},state).source)
+   add('NO_SOURCE_REQUEST','本轮没有明确的取源要求','需要用户原话中的公开仓库链接或已绑定来源，不要猜测远端')
+ if(action==='recycle'&&(!state.preview||turn!==state.preview+1||!recycleConfirmPattern.test(text)))
+   add('PREVIEW_REQUIRED','需先预览，再单独确认回收','先用 pirten_recycle 预览，再在下一轮单独确认')
  if(action==='develop'){
-   if(/复核|审查|实现路径|实现方法/.test(request)&&!/(?:并|同时|然后|再|直接)(?:进行)?(?:修复|修改|开发|编写|实现代码)/.test(request))fail('REVIEW_ONLY','复核仅允许独立审计报告，请按问题拆分 topics')
-   if(r.blank){
-    if(!r.proposal||turn!==r.proposal.turn+1||/(但|修改|改为|改成|不过|等一下|先等等|不做|只做)/.test(request)||!/^\s*(?:确认|同意|批准|可以|按方案|开始|执行|好的?|yes|approved)/i.test(request))fail('CONFIRM_REQUIRED','先分析新项目需求，下一轮由用户主动确认方案')
-   }else if(!/(修改|开发|重写|修复|实现|添加|加入|补充|编写|推进|执行|继续|落地|完成|implement|fix|build)/i.test(request)||/(研究|方案|评估|如何|怎么|只读|仅检查|仅分析|只检查|只分析)/.test(request)||/(检查|分析|排查)/.test(request)&&!/(?:并|然后|同时|直接|再|顺手|顺便|以及|并且)(?:进行)?(?:修复|修改|实施|实现|解决|开发|添加|加入)|(?:修复|修改|实现).{0,20}并(?:检查|分析|排查)/.test(request))fail('REVIEW_ONLY','需求仅支持复核或需要确认修改意图')
+   if(/复核|审查|实现路径|实现方法/.test(text)&&!/(?:并|同时|然后|再|直接)(?:进行)?(?:修复|修改|开发|编写|实现代码)/.test(text))
+     add('REVIEW_ONLY','复核仅允许独立审计报告，请按问题拆分 topics','复核或审查请求改走 pirten_review；确需修改时明确修复范围')
+   if(state.blank){
+     if(!state.proposal||turn!==state.proposal.turn+1||/(但|修改|改为|改成|不过|等一下|先等等|不做|只做)/.test(text)||!/^\s*(?:确认|同意|批准|可以|按方案|开始|执行|好的?|yes|approved)/i.test(text))
+       add('CONFIRM_REQUIRED','先分析新项目需求，下一轮由用户主动确认方案','先由用户确认方案，再启动空白项目开发')
+   }else if(!/(修改|开发|重写|修复|实现|添加|加入|补充|编写|推进|执行|继续|落地|完成|implement|fix|build)/.test(text)||/(研究|方案|评估|如何|怎么|只读|仅检查|仅分析|只检查|只分析)/.test(text)||/(检查|分析|排查)/.test(text)&&!/(?:并|然后|同时|直接|再|顺手|顺便|以及|并且)(?:进行)?(?:修复|修改|实施|实现|解决|开发|添加|加入)|(?:修复|修改|实现).{0,20}并(?:检查|分析|排查)/.test(text))
+     add('REVIEW_ONLY','需求仅支持复核或需要确认修改意图','先确认修改授权；仅复核时改走 pirten_review')
  }
- if(['develop','review'].includes(action)&&n>Math.min(capacity(request,r.blank),r.blank?r.proposal?.ceiling??32:32)){
+ return warnings
+}
+export function authorize(action,request,turn,r={},n){
+ const text=typeof request==='string'?request:''
+ const state=r??{}
+ const blank=!!state.blank
+ // Only structured state and numeric budget limits remain hard failures.
+ if(action==='recycle'&&(!state.preview||turn!==state.preview+1))
+   fail('PREVIEW_REQUIRED','需先预览，再单独确认回收')
+ if(action==='develop'&&blank&&(!state.proposal||turn!==state.proposal.turn+1))
+   fail('CONFIRM_REQUIRED','先分析新项目需求，下一轮由用户主动确认方案')
+ if(['develop','review'].includes(action)&&n>Math.min(capacity(text,blank),blank?state.proposal?.ceiling??32:32)){
    fail('FANOUT','超过本轮任务预算','合并重复范围并按自然边界减少任务数')
  }
+ return true
 }
+const noDispatchWarnings=new Set(['PROVIDER_CONFLICT','STATUS_ONLY','NO_AUTHORITY','REVIEW_ONLY','CONFIRM_REQUIRED','PREVIEW_REQUIRED','CHECK_SCOPE','CHECK_NOT_REQUESTED','NOT_REVIEW','NO_SOURCE_REQUEST'])
+const blockingWarnings=(action,request,turn,r,n)=>intentWarnings(action,request,turn,r,n).filter(w=>noDispatchWarnings.has(w.code))
 export function countJobs(jobs){
  const count=f=>jobs.filter(f).length
  return {total:jobs.length,executing:count(m=>m.running===true),withCalls:count(m=>m.calls>0),
@@ -268,6 +313,9 @@ async function open(ctx,dir,file){
  save(file,r)
  return r
 }
+// Ambiguous source wording returns guidance instead of dispatching or falling back to an old snapshot.
+const sourceGuidance=(action,code,message,next,extra={})=>({ok:false,status:'source_required',dispatched:false,code,message,next,
+  error:{stage:action,code,type:'Error',message,next},...extra})
 // The source job belongs to this DSH conversation. A downstream model job has a separate ledger.
 export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone=zone){
  const {workspace,session,turn,action}=ctx
@@ -282,8 +330,9 @@ export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone
  if(['review','develop','sync'].includes(action)&&/https?:\/\//i.test(ctx.request)&&!intent.urls&&/取源|拉取|仓库|克隆|github\.com|gitlab\.com|gitee\.com/i.test(ctx.request))
    fail('SOURCE_URL','无法确认全部仓库地址或数量','仅接受 1 至 8 个公开 HTTPS 仓库根地址，可附 #分支、标签或提交')
  if(['review','develop'].includes(action)&&intent.urls&&!intent.source)
-   fail('NO_SOURCE_REQUEST','本轮未授权取源，不会派发到旧快照')
- if(decision==='NO_SOURCE_REQUEST')fail(decision,'缺少明确的公开仓库取源请求','需要用户原话中的公开仓库链接或已绑定来源，不要猜测远端')
+   return sourceGuidance(action,'NO_SOURCE_REQUEST','本轮未授权取源，不会派发到旧快照','仅在用户明确要求取源或给出公开仓库链接时调用 pirten_sync；本轮只汇报或回答，不启动任务',{urls:intent.urls})
+ if(decision==='NO_SOURCE_REQUEST')
+   return sourceGuidance(action,decision,'缺少明确的公开仓库取源请求','需要用户原话中的公开仓库链接或已绑定来源，不要猜测远端；本轮只汇报或回答，不启动取源',{bound})
  if(decision==='SYNC'){
    if(r?.recycled)fail('RECYCLED','本次工作区已回收')
    const owner=r||{workspace,session,project:'zone-'+session.slice(0,28),sourceOnly:true}
@@ -414,10 +463,18 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  if(mode==='inspect')return {status:'needs_review',dispatched:false,recovery:view,
    next:'已核实中断项。若本轮用户在中断之后授权继续开发，直接调用 pirten_recover(mode=resume)。只要求合并时用 merge。查询时到此汇报。'}
  if(!['plan','merge','resume'].includes(mode))fail('INVALID_RECOVERY','无效的恢复方式')
- const mergeOnly=/^(?:请)?(?:只|仅)?(?:验证并|复测并)?合并(?:已验收|已通过|成功|已完成|合格)(?:的)?(?:部分|成果|任务|提交)(?:[，,](?:不调用模型|不派发|不消耗额度))?[。！! ]*$/.test(ctx.request.trim())
- if(mergeOnly&&mode!=='merge')fail('STATUS_ONLY','仅授权合并，不能启动模型任务')
- const authority=mergeOnly?{...ctx,request:'继续推进已验收部分的合并'}:
-   {...ctx,request:ctx.request.replace('修好','修复').replace('合并开始下一轮','合并并继续推进下一轮')}
+ if(mode!=='merge'){
+   // Merging is selected by the structured mode argument. Wording that looks
+   // merge-only is reported as guidance instead of a hard error, and never
+   // starts model work.
+   const mergeOnly=/^(?:请)?(?:只|仅)?(?:验证并|复测并)?合并(?:已验收|已通过|成功|已完成|合格)(?:的)?(?:部分|成果|任务|提交)(?:[，,](?:不调用模型|不派发|不消耗额度))?[。！! ]*$/.test(String(ctx.request||'').trim())
+   const warnings=intentWarnings('develop',ctx.request,ctx.turn,r,tasks.length)
+   if(mergeOnly)warnings.unshift({code:'STATUS_ONLY',message:'仅授权合并，不能启动模型任务',next:'已验收部分请调用 pirten_recover(mode=merge)；不要启动模型任务'})
+   const blocking=warnings.filter(w=>noDispatchWarnings.has(w.code))
+   if(blocking.length)return {ok:false,status:'needs_review',dispatched:false,recovery:view,warnings:blocking,code:blocking[0].code,
+     next:'本轮请求措辞未明确授权启动模型任务，未派发。'+(blocking.find(w=>w.next)?.next||'仅汇报现状或等待明确授权。')}
+ }
+ const authority={...ctx,request:ctx.request.replace('修好','修复').replace('合并开始下一轮','合并并继续推进下一轮')}
  authorize('develop',authority.request,ctx.turn,r,tasks.length)
  checkRecoveryRequest(authority,r,selected,active,plan,current())
  if(mode!=='merge')await checkWriters(dir,r,files)
@@ -483,9 +540,12 @@ async function developmentStep(ctx,r,dir){
  const pinnedLayout=!!(groupChange&&previous?.scope?.sequence&&!args.nextBatch&&
    ctx.lastCancellation<r.dispatchedTurn&&/^(?:我期望的是|我希望的是|请)?(?:一次性)?(?:以|按)?[，,。！! ]*$/.test(grant.group.rest))
  if(!args.nextBatch&&!pinnedLayout){
-   // Preview-only requests never create an execution grant.
-   try{authorize('develop',request,turn,r,1)}
-   catch(e){if(ctx.action==='plan')return;throw e}
+   // Preview-only or read-only wording never creates an execution grant.
+   const blocking=blockingWarnings('develop',request,turn,r,args.tasks?.length||1)
+   if(blocking.length){
+     if(ctx.action==='plan')return
+     return
+   }
  }
  const step=makeBatch({ctx,r,active:policy(),previous,previousEvidence,policy:grant,jobs:args.tasks,compilePlan:planTasks,
     changes:base.changes,rechecked:ctx.action==='plan'||base.rechecked,newTurn:repeated&&!args.nextBatch&&!pinnedLayout})
@@ -529,7 +589,12 @@ export function nextAction(r,ctx,s){
  if(!r.review&&!r.published)return null
  const from=tip?.from||(r.review?{source:'/workspace/'+r.project,head:r.head}:r.published&&r.next)
  if(!from||!/^[0-9a-f]{40}$/.test(from.head))return null
- if(!step?.resume&&!(ctx.action==='develop'&&rampRequest(ctx.request)?.type==='pilot'&&!stagedPlugin(ctx.request)))authorize(ctx.action,ctx.request,ctx.turn,{blank:false},ctx.action==='review'?(ctx.args?.topics?.length||1):ctx.args?.tasks?.length||1)
+ const n=ctx.action==='review'?(ctx.args?.topics?.length||1):ctx.args?.tasks?.length||1
+ const rampPilot=ctx.action==='develop'&&rampRequest(ctx.request)?.type==='pilot'&&!stagedPlugin(ctx.request)
+ if(!step?.resume&&!rampPilot){
+   if(blockingWarnings(ctx.action,ctx.request,ctx.turn,r,n).length)return null
+   authorize(ctx.action,ctx.request,ctx.turn,{blank:false},n)
+ }
  return successor(r,ctx,from)
 }
 function successor(r,ctx,from){
@@ -566,7 +631,6 @@ async function handle(ctx,dir,file){
  let args=ctx.args||{}
  let r=ctx[newRecord]?.record??(fs.existsSync(file)?readZone(file,{workspace,session,project:'zone-'+session.slice(0,28)},{legacyHeadless:true}):null)
  if(r&&(r.workspace!==workspace||r.session!==session||r.project!=='zone-'+session.slice(0,28)))fail('BINDING_MISMATCH','工作区归属不一致')
- if(['check','review','develop'].includes(action)&&/(?:command[ -]?code|不(?:要|用|走|允许|调用|使用)?\s*pirten)/i.test(request))fail('PROVIDER_CONFLICT','隔离任务只允许 Pirten，不跨平台派发')
  if(r?.testSession){
    const sid=hash('test:'+session)
    if(r.testSession!==sid)fail('BINDING_MISMATCH','测试副本归属不一致')
@@ -687,6 +751,9 @@ async function handle(ctx,dir,file){
  if(action==='check'){
    const count=checkSize(request)
    authorize(action,request,turn,{},count)
+   const blocking=blockingWarnings(action,request,turn,r??{},count)
+   if(blocking.length)return {status:'preview',dispatched:false,code:blocking[0].code,warnings:blocking,
+     next:'本轮请求措辞未明确授权启动新工作，未派发任何任务。'+(blocking.find(w=>w.next)?.next||'先核对用户原意；只汇报或等待明确授权。')}
    if(r?.test&&continueIntent(request)&&/仅启动未执行的槽位/.test(request)&&!r.supplement&&count===32)return finishPending(r,dir,file,save)
    if(r?.blank&&!r.id&&!r.proposal&&!r.recycled&&!r.test){
     // The DSH session remains bound to the original worktree. Test in a sibling with a separate owner.
@@ -790,6 +857,11 @@ async function handle(ctx,dir,file){
      args={tasks:step.current,parallel:args.parallel}
      ctx={...ctx,args,[batchStep]:step}
    }
+ }
+ if(['review','develop'].includes(action)&&!ctx[batchStep]?.resume){
+   const blocking=blockingWarnings(action,request,turn,r??{},Array.isArray(args.tasks)?args.tasks.length:Array.isArray(args.topics)?args.topics.length:1)
+   if(blocking.length)return {status:'preview',dispatched:false,code:blocking[0].code,warnings:blocking,
+     next:'本轮请求措辞未明确授权启动新工作，未派发任何任务。'+(blocking.find(w=>w.next)?.next||'先核对用户原意；只汇报或等待明确授权。')}
  }
  if(!r.id&&!ctx[newRecord]&&ctx[verifiedBase]?.advanced){
    authorize(action,request,turn,r,args.tasks?.length||args.topics?.length||1)
