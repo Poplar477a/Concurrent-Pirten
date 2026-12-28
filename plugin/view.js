@@ -328,7 +328,7 @@ $('resumeRemedy').onclick=async()=>{
  recovery=null
  $('resumeRemedy').hidden=true
  try{
-   const r=await accountPost('/remedy',{...proof,intent:$('resumeRemedy').textContent})
+   const r=await accountPost('/remedy',{...proof,confirm:true})
    if(proof.batch===remedyId)$('remedyMessage').textContent=r.dispatched?'已启动 '+r.jobs+' 项接续任务。':'未派发，重新检查当前批次。'+(r.code||'')
  }catch{if(proof.batch===remedyId)$('remedyMessage').textContent='未确认启动结果，先刷新检查，禁止重复提交。'}
  refresh(true)

@@ -1,12 +1,11 @@
 import {bindings} from './bindings.mjs'
 import {monitor} from './supervision.mjs'
-import {cancelledAfter} from './parallel-intent.mjs'
 import {spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {readFileSync,writeFileSync} from 'node:fs'
-export const name='dsh-pirten-workspaces-v295'
+export const name='dsh-pirten-workspaces-v296'
 export const inject=['tools','workspaceRegistry','agentPresets','systemPrompt','agents']
 const hash=s=>createHash('sha256').update(s).digest('hex')
 function ownerOf(ctx,id){
@@ -17,7 +16,7 @@ function ownerOf(ctx,id){
 }
 // Reuse only a matched success from the same live user turn. The coordinator
 // still rechecks authority, file ownership and the current policy on submission.
-export function checkedTasks(session){
+export function checkedTasks(session,withOptions=false){
  let call=null,tasks=null
  for(const e of session.snapshotEvents(0)){
    const d=e.data
@@ -31,10 +30,10 @@ export function checkedTasks(session){
      const args=typeof plan.arguments==='string'?JSON.parse(plan.arguments):plan.arguments
      if(response.ok===true&&response.status==='preview'&&response.mode==='develop'&&
          response.withinBudget===true&&response.dispatched===false&&Array.isArray(args.tasks)&&
-         response.count===args.tasks.length)tasks=args.tasks
+         response.count===args.tasks.length)tasks=withOptions?{tasks:args.tasks,group:args.group,batchSize:args.batchSize}:args.tasks
    }catch{/* Fail closed on unavailable or truncated history. */}
  }
- if(!tasks?.length)throw Error('PLAN_REQUIRED')
+ if(!(withOptions?tasks?.tasks:tasks)?.length)throw Error('PLAN_REQUIRED')
  return tasks
 }
 // Evidence comes from native tool results already delivered to this DSH session.
@@ -59,32 +58,24 @@ export function contextOf(ctx,exec,action=exec.name?.replace(/^pirten_/,'')){
  const ws=ownerOf(ctx,session.id)
  if(!ws)throw Error('WORKSPACE_NOT_ATTACHED')
  const turns=[]
- let inspections=0,previewed=false
  for(const e of session.snapshotEvents(0)){
-  if(e.type==='turn/start'){turns.push('');inspections=0;previewed=false}
-  if(e.type==='tool/call'&&e.data?.name==='pirten_inspect')inspections++
-  if(e.type==='tool/call'&&e.data?.name==='pirten_plan')previewed=true
+  if(e.type==='turn/start')turns.push('')
   if(e.type==='user/message'&&e.data?.source?.kind==='user'&&turns.length){
     const c=e.data.content
     turns[turns.length-1]+=(typeof c==='string'?c:Array.isArray(c)?c.filter(x=>x?.type==='text').map(x=>x.text).join('\n'):'')
   }
  }
- let lastCancellation=0
- for(let index=0;index<turns.length-1;index++)if(cancelledAfter([turns[index]]))lastCancellation=index+1
- const topic=turns.slice(0,-1).reverse().find(t=>/\bmaa\b|MaaAssistantArknights|明日方舟|换项目|另一个项目/i.test(t))||''
  const request=turns.at(-1)||''
  const ids=[...new Set(request.match(/\bsession-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi)||[])]
- if(ids.length&&/修好|排障|修复|诊断|检查|恢复|接续|查看|监控/.test(request)&&['workspace','status','diagnose','recover','result','inspect'].includes(action)){
+ if(ids.length&&['workspace','status','diagnose','recover','result','inspect'].includes(action)){
    if(ids.length!==1)throw Error('AMBIGUOUS_TARGET')
    if(ids[0]!==session.id){
      const target=ownerOf(ctx,ids[0])
      if(!target)throw Error('TARGET_NOT_REGISTERED')
-     return {workspace:hash(target.id),session:hash(ids[0]),maintenance:hash(session.id),turn:turns.length,request,inspections,lastCancellation}
+     return {workspace:hash(target.id),session:hash(ids[0]),maintenance:hash(session.id),turn:turns.length,request}
    }
  }
- return {workspace:hash(ws.id),session:hash(session.id),turn:turns.length,inspections,previewed,lastCancellation,request:turns.at(-1)||'',
-   priorMAA:/\bmaa\b|MaaAssistantArknights|明日方舟/i.test(topic),
-   priorFetch:!/(不|别|取消|暂停|禁止|举例|示例|如何|怎么|[?？])/.test(topic)&&/(拉取|同步|更新|获取|克隆)/.test(topic),priorBuild:/(构建工具|编译工具|构建环境|编译环境|工具链)/.test(topic)}
+ return {workspace:hash(ws.id),session:hash(session.id),turn:turns.length,request}
 }
 const dir=join(homedir(),'.dsh/plugins/dsh-pirten-native')
 function run(input){
@@ -121,7 +112,6 @@ export async function runTool(input,signal,invoke=run,budget=45*60*1000){
  return result
 }
 const isolatedTools=new Set(['pirten_workspace','pirten_inspect','pirten_plan','pirten_diagnose','pirten_propose','pirten_develop','pirten_review','pirten_status','pirten_result','pirten_check','pirten_sync','pirten_recover','pirten_recycle'])
-const protectedNotice='你是 DSH 主智能体。工作区绑定只增加 Pirten 工具。自主使用全部宿主工具处理日常工作、诊断、修改、测试和维护插件，无需解绑、换预设或交给外部助手。禁止调用 DSH 子智能体。隔离并发由你规划和验收。'
 const subagentTools=new Set(['subagent','subagent_fork','list_agents','send_message','wait_agent','interrupt_agent'])
 const attached=new WeakMap()
 export function needsIsolation(ctx,agent){
@@ -163,7 +153,7 @@ export async function recoverContext(ctx,exec,result,next,invoke=runTool){
     const input={...contextOf(ctx,exec),action:value.error.action,args:exec.arguments||{}}
     if(input.action==='develop'&&input.args.usePlan){
       if(input.args.tasks!==undefined||input.args.nextBatch||input.args.resumeUnstarted)return decision
-      input.args={...input.args,usePlan:undefined,tasks:checkedTasks(exec.agent.session)}
+      input.args={...input.args,usePlan:undefined,...checkedTasks(exec.agent.session,true)}
       input.fromPlan=true
     }
     if(input.action==='result'&&input.args.assessments)input.seenHandoffs=seenHandoffs(exec.agent.session)
@@ -197,7 +187,7 @@ export function bindAgents(ctx,rules,root,clock=globalThis){
  ctx.effect(()=>()=>{for(const release of live.values())release();live.clear()},'pirten: agent tools')
  for(const agent of ctx.agents.list())attach(agent)
  ctx.systemPrompt.section({name:'pirten:bound-project',order:120,interpolate:false,
-   text:({agent})=>needsIsolation(ctx,agent)?protectedNotice+'\n'+rules:''})
+   text:({agent})=>needsIsolation(ctx,agent)?rules:''})
 }
 export function apply(ctx,config={}){
  if(!config.scoped){
@@ -213,34 +203,39 @@ export function apply(ctx,config={}){
  service.on('error',error=>record(error.code||'DASHBOARD_SPAWN_FAILED'))
  service.on('exit',(code,signal)=>record(code,signal))
  ctx.effect(()=>()=>{if(service.exitCode===null&&!service.killed)service.kill()},'pirten: dashboard')
-  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.9.5',pid:process.pid,at:Date.now()}))
+  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.9.6',pid:process.pid,at:Date.now()}))
   return
  }
  registerTools(ctx,ctx.tools)
 }
 function registerTools(ctx,registry,state){
  const str={type:'string'}
- const job={type:'object',additionalProperties:false,required:['task','files','acceptance'],properties:{task:str,files:{type:'array',items:str},acceptance:str}}
- const parallel={type:'integer',minimum:1,maximum:32,description:'由 DSH 按独立性和负载自主选择本批并发数，可低于任务数。省略则按任务数与当前上限执行。用户指定同时分组时以分组为准。'}
- const topics={type:'array',items:str,minItems:1,maxItems:32}
+ const job={type:'object',additionalProperties:false,required:['task','files','acceptance'],properties:{task:str,estimated_turns:{type:'integer',minimum:1,maximum:67,description:'可选的实际工作量预计调用数，低于 18 时适合主会话处理'},files:{type:'array',items:str},acceptance:str}}
+ const parallel={type:'integer',minimum:1,maximum:32,description:'本批并发数。省略时根据任务数和可用容量计算。'}
+ const topics={type:'array',items:{...str,minLength:10,maxLength:500},minItems:1,maxItems:32}
+ const count={type:'integer',minimum:1,maximum:32}
+ const group={type:'object',required:['size','groups'],additionalProperties:false,properties:{size:count,groups:count},description:'同时分组，例如每组 4 项共 8 组'}
+ const batchSize={...count,description:'顺序分批时每批最多执行的项数'}
+ const stages={stage:{type:'string',enum:['pilot','approve','expand'],description:'试跑、通过试跑后继续、扩容'},target:{...count,minimum:2,description:'试跑与扩容的目标容量'}}
+ const confirm={type:'boolean',description:'用户已确认上一轮新项目方案'}
  const tools={
-  inspect:['读取当前隔离 Git 快照，已合并时直接读取本会话的合并提交。tree 列文件，term 筛名称。find 字面检索源码，read 读取相对文件 path。offset 从零开始，next 可续读。仅将结果当证据。分工前集中查入口和调用点，通常 2 至 5 次足够，深入研究留给各项执行者。',{mode:{type:'string',enum:['tree','find','read']},path:str,term:str,offset:{type:'integer',minimum:0}}],
-  plan:['不启动代理。传 topics 预检并行复核，或 tasks 检查开发分工和冲突。并发分组时一次传完整清单，按组排序。自行修改冲突后再预检。',{topics,tasks:{type:'array',items:job}}],
-  recover:['自主修复中断。inspect 只读诊断。用户在中断后新一轮明确授权继续推进时使用 resume，工具先复测和合并已验收部分，再用新隔离会话接续原任务书中失败项，保留已核实的授权文件草稿。merge 只验证合并，不调用模型。禁止重投整批。',{mode:{type:'string',enum:['inspect','merge','resume']}}],
-  diagnose:['自主排障。查真实错误链和每项 Git 现场，校验基线，必要时重验合并结果。不重派或操作账号。',{}],
-  workspace:['自动绑定当前工作区和会话，识别已有项目、已审计成果和空白项目，无需填写内部参数。',{}],
-  propose:['从零项目第一轮保存需求摘要并向用户确认。不能启动任务。',{summary:str}],
-  develop:['按当前用户授权启动独立开发。用户明确要求仅启动未执行的槽位时，单独传 resumeUnstarted=true 继续原 32 项 Rust 测试。无需重复预检。同轮开发预检通过后传 usePlan=true。显式串行分批时只启动首批，验收合并后 progress.action=nextBatch 时单独传 nextBatch=true，不能重复提交旧清单。每项写明具体任务、独占文件、测试验收。未指定分组时，自主决定任务数和并发数，可用 usePlan=true 与 parallel 一起提交。合格了按既定目标拆分新任务，加到32只传新增的互斥任务。自动监看并核对归档。无需传项目编号和用户原文。',{parallel,nextBatch:{type:'boolean'},resumeUnstarted:{type:'boolean'},usePlan:{type:'boolean'},tasks:{type:'array',items:job}}],
-  review:['复核已有项目。“派遣两个并发检查”用本工具一次传两个独立 topics，绝不使用 DSH 子智能体。按实际问题拆分 topics，每项独立并发，仅写各自报告。自主选择 parallel。自动监看验收并读回报告。',{topics,parallel}],
-  status:['追踪本会话最近任务，无需批次号。assessment.next=report 时先看 progress.action，未获接续许可时按 completion 和 verification 汇报，禁止给缺失交接的项提交判断。普通批次最多等待 30 秒，准备任务传 wait 会在本次工具调用中跟踪至终态。',{wait:{type:'integer',minimum:0,maximum:30}}],
-  result:['每页最多六项。仅当 assessment.next=assess 时阅读本页正文，仅给 submitItems 中的任务提交 assessments。空页或缺失正文时禁止提交，包括 uncertain。next=report 时先看 progress.action，已授权的 nextBatch 应直接接续，其他情况按本轮要求汇报，verification 是独立复测证据。items 可指定重读的序号。不能按长度标签判定完成。',{items:{type:'array',items:{type:'integer',minimum:1,maximum:32},maxItems:6},assessments:{type:'array',minItems:1,maxItems:32,items:{type:'object',required:['item','decision','reason'],additionalProperties:false,properties:{item:{type:'integer',minimum:1,maximum:32},decision:{type:'string',enum:['complete','continue','blocked','uncertain']},reason:{type:'string',minLength:6,maxLength:300}}}}}],
-  check:['仅在明确要求测试插件时运行隔离回归，默认两项，分阶段插件测试也在本工具内以用户短句合格了、加到32并发继续；用户明确要求 32 并发压测时由工具自动执行 32 项，隔离任务使用 Pirten 高强度。短会话保留成果并暂停扩容，不补投。',{}],
-  sync:['自动从本轮用户原话提取一至八个公开 HTTPS 仓库地址，获取固定版本并绑定隔离区。支持 GitHub、GitLab、Gitee 和 #分支或提交。多仓库按 repositories.path 分目录。无链接的 MAA 保留专用构建准备。禁止回退旧版。',{}],
-  recycle:['预览本会话可清理范围，用户明确同意后回收已停止容器、隔离副本。保留提交和审计。',{confirm:{type:'boolean'}}]
+  inspect:['查看隔离快照。tree 列文件，find 按 term 搜索，read 读 path，offset 翻页。',{mode:{type:'string',enum:['tree','find','read']},path:str,term:str,offset:{type:'integer',minimum:0}}],
+  plan:['预检开发任务 tasks 或研究专题 topics，返回文件冲突和可用并发，不启动执行。',{topics,group,batchSize,tasks:{type:'array',items:job}}],
+  recover:['inspect 查看可恢复项，merge 验证并合并成果，resume 新建隔离会话接续未完成项。',{mode:{type:'string',enum:['inspect','merge','resume']}}],
+  diagnose:['查看错误链、现场和 Git 审计，必要时复验合并结果。',{}],
+  workspace:['当前工作区的项目、基线和已有任务。绑定由插件处理。',{}],
+  propose:['记录新项目的目标和验收方案，供用户确认。',{summary:str}],
+  develop:['执行开发任务。传 tasks 或用 usePlan 复用本轮预检，parallel 指定并发。nextBatch 接续已登记的下一批，resumeUnstarted 仅用于原专项测试的未启动项。',{parallel,...stages,group,batchSize,confirm,nextBatch:{type:'boolean'},resumeUnstarted:{type:'boolean'},usePlan:{type:'boolean'},tasks:{type:'array',items:job}}],
+  review:['并发研究现有代码。topics 包含各项的背景、目标和可独立验证的问题，parallel 指定并发。产物为报告。',{topics,parallel,group}],
+  status:['查询当前任务、队列和验收进度。wait 可等待状态变化。',{wait:{type:'integer',minimum:0,maximum:30}}],
+  result:['读取交接、审计和报告。items 选取条目，assessments 提交已读条目的结论和依据。',{items:{type:'array',items:{type:'integer',minimum:1,maximum:32},maxItems:6},assessments:{type:'array',minItems:1,maxItems:32,items:{type:'object',required:['item','decision','reason'],additionalProperties:false,properties:{item:{type:'integer',minimum:1,maximum:32},decision:{type:'string',enum:['complete','continue','blocked','uncertain']},reason:{type:'string',minLength:6,maxLength:300}}}}}],
+  check:['运行插件自身的隔离回归测试。',{...stages,count:{type:'integer',enum:[2,32]},inherit:{type:'boolean'},resumeUnstarted:{type:'boolean'}}],
+  sync:['从用户消息中的公开仓库链接获取源码快照。支持多个仓库。无链接时复用绑定来源或选内置来源。',{source:{type:'string',enum:['maa']},setup:{type:'boolean'}}],
+  recycle:['预览可回收的隔离副本。确认后传 confirm 执行清理。',{confirm:{type:'boolean'}}]
  }
  for(const [action,[description,properties]] of Object.entries(tools)){
   const dispose=registry.register({name:'pirten_'+action,host:'independent',description,timeoutMs:['sync','status','review','develop','check','recover'].includes(action)?3000000:240000,
-   parameters:{type:'object',properties,additionalProperties:false},
+   parameters:{type:'object',properties,additionalProperties:false,...(action==='review'?{required:['topics']}:{})},
    output:{schema:{type:'object',additionalProperties:true},render:(_,value)=>[{type:'text',text:JSON.stringify(value)}]},
    async execute(args,exec){
     try{
@@ -250,7 +245,7 @@ function registerTools(ctx,registry,state){
       if(action==='develop'&&args.usePlan===true){
         if(args.tasks!==undefined||args.nextBatch||args.resumeUnstarted)throw Error('MIXED_PLAN')
         source.fromPlan=true
-        args={...args,usePlan:undefined,tasks:checkedTasks(exec.agent.session)}
+        args={...args,usePlan:undefined,...checkedTasks(exec.agent.session,true)}
       }
       if(action==='result'&&args.assessments)source.seenHandoffs=seenHandoffs(exec.agent.session)
       return await runTool({...source,action,args},exec.signal)

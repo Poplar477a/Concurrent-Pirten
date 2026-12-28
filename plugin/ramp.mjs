@@ -1,11 +1,15 @@
 import {needsAssessment} from './handoff.mjs'
 import {createHash} from 'node:crypto'
-import {parallelIntent,validateExpansion,stagedPlugin,stagedBody} from './parallel-intent.mjs'
+import {validateExpansion} from './parallel-intent.mjs'
 import {fail} from './safety.mjs'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
-export function rampRequest(text){
- return parallelIntent(stagedBody(text))
+export function rampRequest(args={}){
+ const {stage:type,target}=args
+ if(type===undefined&&target===undefined)return null
+ if(!['pilot','approve','expand'].includes(type)||type==='approve'&&target!==undefined||
+    type!=='approve'&&(!Number.isSafeInteger(target)||target<2||target>32))fail('INVALID_STAGE','试跑和扩容需提供目标并发数，批准试跑沿用原目标')
+ return {type,target}
 }
 export function audited(s,count){
  return s.status==='finished'&&!s.pause&&!s.error&&s.telemetry!=='unavailable'&&count>0&&s.jobs?.length===count&&
@@ -23,18 +27,16 @@ export function rampView(r,s){
 }
 // IO owns the workspace mutex, account policy, plan validation and durable records.
 export async function stageWork(ctx,r,io){
- const intent=rampRequest(ctx.request)
+ const intent=rampRequest(ctx.args)
  if(!intent||!['check','develop'].includes(ctx.action))return null
  const test=ctx.action==='check'
 
  if(test!==!!r.test||r.recycled||r.diverged||r.blank)fail('SCOPE_CHANGED','当前项目不符合分阶段派发条件')
- if(!test&&stagedPlugin(ctx.request))fail('MODE_CHANGED','不能改变已授权任务类型')
  const prev=r.ramp
  if(r.successor||prev&&ctx.turn<=prev.turn)return {status:'registered',dispatched:false,stage:prev?.stage,target:prev?.target}
  let stage,prior=[],origin=r,base=null,offset=0,capacity,goal=intent.target
  if(intent.type==='pilot'){
    if(prev||r.id)fail('PILOT_EXISTS','已登记过该任务，检查原有结果')
-   if(test&&!/插件/.test(ctx.request))fail('CHECK_SCOPE','未明确要求插件隔离测试')
    stage='pilot';capacity=2
  }else{
    if(prev&&ctx.lastCancellation>=prev.turn)fail('CANCELLED','先前计划已被用户停止或更改，不恢复旧任务')

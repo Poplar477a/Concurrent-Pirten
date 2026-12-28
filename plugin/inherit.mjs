@@ -10,9 +10,6 @@ import {fail} from './safety.mjs'
 const state=join(homedir(),'.dsh/state/pirten')
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8'))
 const expect=(ok,why)=>{if(!ok)fail('INHERIT_MISMATCH',why)}
-export function continueIntent(text){
- return /(?:接续|接手|继承|承接|续接)/.test(text)&&/(?:上轮|上一轮|前一轮|上次|上一批|上批)/.test(text)&&/新(?:的)?(?:隔离)?会话/.test(text)&&/32\s*(?:路|并发|个任务)/.test(text)
-}
 export function fromTar(bytes,file){
  const size=parseInt(bytes.toString('ascii',124,136),8)
  const name=bytes.toString('utf8',0,100).split('\0')[0]

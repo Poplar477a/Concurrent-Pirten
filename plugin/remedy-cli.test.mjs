@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import {resumeLabel} from './coordinator.mjs'
+const confirmFlag='--confirm'
 
 const here=import.meta.dirname
 const script=path.join(here,'remedy.mjs')
@@ -47,10 +47,10 @@ test('remedy rejects malformed argument shapes with a JSON error and exit code 1
   ['resume','abcdef','receipt'],
   ['resume','abcdef','receipt','999'],
   ['resume','abcdef','receipt','999','wrong-intent'],
-  ['resume','abcdef','receipt','999',resumeLabel+' '],
-  ['resume','abcdef','receipt','',resumeLabel],
-  ['resume','abcdef','','999',resumeLabel],
-  ['resume','abcdef','receipt','999',resumeLabel,'extra'],
+  ['resume','abcdef','receipt','999',confirmFlag+' '],
+  ['resume','abcdef','receipt','',confirmFlag],
+  ['resume','abcdef','','999',confirmFlag],
+  ['resume','abcdef','receipt','999',confirmFlag,'extra'],
  ]
  for(const args of cases){
   expectFailure(remedy(args,home),'INVALID_RECOVERY_REQUEST',{forbid:['abcdef','stack']})
@@ -67,11 +67,11 @@ test('remedy rejects invalid batch prefixes before reading or creating state',t=
  assert.deepEqual(fs.readdirSync(home),[],'invalid prefixes must not create state')
 })
 
-test('remedy accepts the exact resume label and then rejects an invalid batch prefix',t=>{
+test('remedy accepts the explicit resume flag and then rejects an invalid batch prefix',t=>{
  const home=tempHome(t)
- expectFailure(remedy(['resume','zz','receipt','999',resumeLabel],home),'INVALID_BATCH')
+ expectFailure(remedy(['resume','zz','receipt','999',confirmFlag],home),'INVALID_BATCH')
  // The CLI validates shape only; numeric conversion of "until" happens later in coordinator.
- expectFailure(remedy(['resume','zz','receipt','not-a-number',resumeLabel],home),'INVALID_BATCH')
+ expectFailure(remedy(['resume','zz','receipt','not-a-number',confirmFlag],home),'INVALID_BATCH')
  assert.deepEqual(fs.readdirSync(home),[])
 })
 

@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(row['patchSha256'])==64
 print('SCAN_OK')
 `
- const result=spawnSync('python3',['-B','-c',script],{cwd:here,encoding:'utf8',timeout:60000,env:{...process.env,PYTHONPATH:here}})
+ const result=spawnSync(process.platform==='win32'?'python':'python3',['-B','-c',script],{cwd:here,encoding:'utf8',timeout:60000,env:{...process.env,PYTHONPATH:here}})
  if(result.error?.code==='ENOENT'){t.skip('python3 unavailable');return}
  assert.equal(result.status,0,result.stderr||result.stdout)
  assert.match(result.stdout,/SCAN_OK/)

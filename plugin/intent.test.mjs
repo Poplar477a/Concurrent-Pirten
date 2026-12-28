@@ -5,15 +5,15 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
 import {contextOf,workspaceGuard,protectAgent,runTool,recoverContext} from './native.mjs'
-import {requestIntent,stageDecision} from './intent.mjs'
+import {sourceOptions,publicSources} from './intent.mjs'
 import {processSource,readSync,showSync,sourceActivity} from './source-job.mjs'
-import {routeSource,authorize,intentWarnings,nextAction} from './coordinator.mjs'
+import {routeSource,authorize,nextAction} from './coordinator.mjs'
 
 const text='拉取MAA源码并配置构建工具，准备研究当前MAA最小代码改动实现Intel NPU加速的支持路径'
 const hash=s=>createHash('sha256').update(s).digest('hex')
 const workspace=hash('work'),session=hash('session'),head='a'.repeat(40),upstream='b'.repeat(40),kit=hash('compiler')
 const source={project:'maa-npu-'+upstream.slice(0,12),upstream,head}
-const ctx={request:text,workspace,session,turn:1,action:'sync'}
+const ctx={request:text,workspace,session,turn:1,action:'sync',args:{source:'maa',setup:true}}
 const data=f=>JSON.parse(fs.readFileSync(f))
 const old={source:'/workspace/maa-npu-fcab4f0',head:'c'.repeat(40)}
 function tmp(t){
@@ -35,30 +35,10 @@ function tmp(t){
  return {dir,base,root,req,r,job,file}
 }
 const registry={resolveBySession:id=>id==='session'?{id:'work'}:null,list:()=>[]}
-test('only real earlier user messages supply the MAA topic and correction',()=>{
- function derive(list){
-   const events=list.flatMap(([content,kind='user'])=>[{type:'turn/start'},{type:'user/message',data:{content,source:{kind}}}])
-   return contextOf({workspaceRegistry:registry},{agent:{session:{id:'session',snapshotEvents:()=>events}}})
- }
- for(const short of ['拉取由DSH执行','由Deep seekHarness进行','拉取源码']){
-   const context=derive([[text],['继续'],[short]])
-   assert.equal(requestIntent(context).source,true)
-   if(!short.endsWith('源码'))assert.equal(requestIntent(context).setup,true)
-   assert.equal(requestIntent(derive([[text,'plugin'],[short]])).source,false)
-   assert.equal(requestIntent(derive([[text],['换项目'],[short]])).source,false)
- }
-})
-test('preparing to study never initiates a review or development',()=>{
- for(const action of ['review','develop']){
-   assert.equal(stageDecision(action,ctx,{}),'PREPARE_FIRST')
-   assert.equal(stageDecision(action,ctx,{sync:{turn:1,state:'ready'}}),'PREPARATION_ONLY')
-   assert.equal(stageDecision(action,ctx,{sync:{turn:1,state:'failed'}}),'SOURCE_UNAVAILABLE')
- }
- for(const request of ['怎么拉取MAA源码？','仅检查进度','例如拉取MAA源码','不用拉取MAA源码','拉取其他项目源码','由DSH执行吗？','继续','拉取XYZ源码','研究如何配置构建工具','拉取MaaFramework源码']){
-   assert.equal(stageDecision('sync',{...ctx,request,priorMAA:true,priorFetch:true},{maa:true}),'NO_SOURCE_REQUEST',request)
- }
- assert.equal(stageDecision('sync',{...ctx,request:'拉取源码'}, {id:hash('old')},true),'SYNC')
- assert.equal(stageDecision('sync',ctx,{sync:{state:'pending',turn:0}}),'CACHED')
+test('only explicit source selection or existing binding uses the dedicated source',()=>{
+ assert.deepEqual(sourceOptions({request:text}),{})
+ assert.deepEqual(sourceOptions({...ctx,request:'any wording'}),{maa:true,setup:true})
+ assert.deepEqual(sourceOptions({request:'refresh'},{maa:true}),{maa:true,setup:false})
 })
 test('only subagent tools blocked on attached workspace, even if session header is stale',t=>{
  const {root,base}=tmp(t)
@@ -72,9 +52,7 @@ test('only subagent tools blocked on attached workspace, even if session header 
 test('a previous review does not preempt sync, and a fresh request does not open old baseline',async t=>{
  const {dir,file}=tmp(t)
  const oldJob={workspace,session,id:hash('old')}
- const workspaceView=await routeSource({...ctx,action:'workspace'},dir,file,oldJob)
- assert.equal(workspaceView.status,'source_required')
- assert.equal(workspaceView.bound,false)
+ assert.equal(await routeSource({...ctx,action:'workspace'},dir,file,oldJob),null)
  const result=await routeSource(ctx,dir,file,oldJob,async(_,__,r,turn,setup)=>({id:r.id,turn,setup}))
  assert.deepEqual(result,{id:oldJob.id,turn:1,setup:true})
 })
@@ -110,9 +88,7 @@ test('readiness requires exact binding, compiler smoke and Git proof without ove
  const result=await routeSource({...ctx,action:'status'},dir,file,r,undefined,async()=>({head}))
  assert.equal(result.compiledProject,false)
  assert.equal(data(join(dir,state.bound+'.json')).kit,kit)
- const refused=await routeSource({...ctx,action:'review'},dir,file,r)
- assert.equal(refused.error.code,'PREPARATION_ONLY')
- assert.equal(refused.ok,false)
+ assert.equal((await routeSource(ctx,dir,file,r)).status,'ready')
  assert.throws(()=>readSync(dir,{...r,session:hash('other')}))
 })
 test('failed compiler preparation cannot be described as a failed fetch or promoted',async t=>{
@@ -154,7 +130,7 @@ test('slow sync stays in the original native call, never launching a second job'
  })
  assert.equal(result.status,'ready')
  assert.deepEqual(calls,['sync','status','status','status'])
- assert.equal(requestIntent({...ctx,request:'拉取MAA源码并配置构建工具，不要修改业务代码'}).source,true)
+ assert.equal(sourceOptions({...ctx,request:'拉取MAA源码并配置构建工具，不要修改业务代码'}).maa,true)
 })
 test('one bounded recovery for interrupted Git transport, none for rate limits or user cancellation',async t=>{
  for(const [code,status,count] of [['GIT_TIMEOUT',null,2],['SOURCE_GIT_ERROR',429,1],['SOURCE_INTERRUPTED',null,1]]){
@@ -164,17 +140,6 @@ test('one bounded recovery for interrupted Git transport, none for rate limits o
   assert.equal(times,count)
   assert.equal(req.state,'failed')
  }
-})
-
-test('brief progress requests do not authorize a second model job',()=>{
- for(const r of ['继续','继续，先检查隔离工作区是否正常创建','检查刚才的准备结果，确认工作区与构建工具是否就绪。只查已有记录。']){
-   for(const action of ['review','develop']){
-     assert.doesNotThrow(()=>authorize(action,r,2,{},1))
-     assert.ok(intentWarnings(action,r,2,{},1).some(w=>w.code==='STATUS_ONLY'),r)
-   }
-   assert.equal(requestIntent({...ctx,request:r,priorMAA:true,priorFetch:true,priorBuild:true}).source,false)
- }
- assert.equal(requestIntent({...ctx,request:'拉取源码',priorMAA:true,priorBuild:true,priorFetch:true}).setup,true)
 })
 
 test('a registered native tool remains usable after an agent-scoped module reload',t=>{
@@ -221,7 +186,7 @@ test('follow-up uses audited Git head and a distinct private copy in the same DS
  for(const change of [{turn:1},{request:'old'},{action:'status'}])assert.equal(nextAction(r,{...ctx,...change},s),null)
  for(const change of [{diverged:true},{published:false},{recycled:true}])assert.equal(nextAction({...r,...change},ctx,s),null)
  for(const change of [{status:'pending'},{pause:{}},{jobs:[]}])assert.equal(nextAction(r,ctx,{...s,...change}),null)
- assert.equal(nextAction(r,{...ctx,action:'develop',request:'继续'},s),null)
+ assert.ok(nextAction(r,{...ctx,action:'develop',request:'继续'},s))
 })
 
 test('hot update recovers only an unsubmitted context error and never resubmits post-dispatch failures',async()=>{
@@ -250,10 +215,7 @@ test('a completed review can start a new pilot with a distinct zone in the origi
  const s={status:'finished',jobs:[{exit:0,archived:true,sealed:true,gitAudit:'verified'}]}
  assert.notEqual(nextAction(r,ctx,s).record.project,r.project)
  assert.equal(nextAction(r,ctx,{...s,status:'pending'}),null)
- assert.doesNotThrow(()=>authorize('develop','开发完成了吗？',2,r,1))
- assert.ok(intentWarnings('develop','开发完成了吗？',2,r,1).some(w=>w.code==='STATUS_ONLY'))
- assert.equal(nextAction(r,{...ctx,action:'develop',request:'继续'},s),null)
- assert.ok(intentWarnings('develop','继续',2,r,1).some(w=>w.code==='STATUS_ONLY'))
+ assert.ok(nextAction(r,{...ctx,action:'develop',request:'继续'},s))
 })
 
 test('public sources follow the real two-repository research request, without MAA setup',async t=>{
@@ -261,12 +223,9 @@ test('public sources follow the real two-repository research request, without MA
  const request='我希望把'+urls.join('和')+'相结合形成在手机上运行的离线知识库，先进行分析怎么结合，派遣并发研究两个仓库'
  const input={...ctx,request}
  const {dir,file,r,job,req,base}=tmp(t)
- const intent=requestIntent(input)
+ const intent=sourceOptions(input)
  assert.deepEqual(intent.urls,urls)
- assert.equal(intent.onlyPreparation,false)
- assert.equal(stageDecision('review',input,{}),'PREPARE_FIRST')
- assert.equal(stageDecision('review',input,{sync:{turn:1,state:'ready',urls}}),'CONTINUE')
- assert.equal(stageDecision('sync',{...ctx,request:'重新同步源码',turn:2},{sync:{turn:1,state:'ready',urls}}),'SYNC')
+ assert.deepEqual(sourceOptions({request:'refresh'},{urls}).urls,urls)
  assert.equal((await routeSource({...input,action:'workspace'},dir,file,null)).status,'source_required')
  const launch=await routeSource(input,dir,file,null,async(_d,_f,owner,turn,setup,urls)=>({maa:owner.maa,setup,urls}))
  assert.deepEqual(launch,{maa:false,setup:false,urls})
@@ -280,52 +239,17 @@ test('public sources follow the real two-repository research request, without MA
  assert.deepEqual(data(base),old)
  assert.doesNotThrow(()=>authorize('review',request,1,{},2))
 })
-test('invalid sources, prohibited operations and ambiguous remote lists never start a fetch',()=>{
- const url='https://github.com/example/project'
- for(const request of ['不要拉取'+url,'例如研究'+url,'拉取 http://github.com/a/b','取源 https://localhost/example/a','取源 '+url+' git@host:a/b','拉取 '+url+' https://unknown.invalid/a/b','拉取 '+url+'#../dev','查看取源进度 '+url]){
-   assert.equal(stageDecision('sync',{...ctx,request},{}),'NO_SOURCE_REQUEST',request)
+test('source selection validates URLs, not sentences',async t=>{
+ const {dir,file,base}=tmp(t)
+ fs.writeFileSync(base,JSON.stringify({source:'/workspace/existing',head}))
+ for(const url of ['http://github.com/a/b','https://localhost/example/a','https://github.com/a/b#../dev','https://example.com/a/b']){
+   assert.deepEqual(publicSources(url),[])
+   await assert.rejects(routeSource({...ctx,request:url},dir,file,null),{code:'SOURCE_URL'})
  }
- assert.equal(requestIntent({request:'拉取 '+url+' 不要派发'}).onlyPreparation,true)
-})
-test('natural-language analysis and cancellation requests are advisory warnings, not errors',()=>{
- const cases=[
-  ['检查一下上次原会话为什么补发失败','review','NOT_REVIEW'],
-  ['帮我分析原会话恢复失败的日志','develop','REVIEW_ONLY'],
-  ['复核原会话的补发实现有没有 bug','develop','REVIEW_ONLY'],
-  ['给 task 列表补足验收调用次数','develop','REVIEW_ONLY'],
-  ['继续在原会话里补足轮数','review','NOT_REVIEW'],
-  ['请继续推进 mobile-kb 剩余任务','review','NOT_REVIEW'],
-  ['不要派发，只预检','develop','STATUS_ONLY'],
-  ['不要派发，只预检','develop','NO_AUTHORITY'],
-  ['只做分工预检','review','STATUS_ONLY'],
-  ['取消，继续推进开发','develop','NO_AUTHORITY']
- ]
- for(const [request,action,code] of cases){
-  assert.doesNotThrow(()=>authorize(action,request,5,{},2),request)
-  const warnings=intentWarnings(action,request,5,{},2)
-  assert.ok(Array.isArray(warnings)&&warnings.some(w=>w.code===code),request+' -> '+JSON.stringify(warnings))
-  for(const w of warnings){
-   assert.equal(typeof w.message,'string')
-   assert.ok(w.message.length>0)
-   assert.doesNotMatch(w.message,/已授权|允许启动|准许执行/)
-  }
+ let calls=0
+ for(const text of ['同步','不要拉取','分析实现','sync it']){
+   const result=await routeSource({...ctx,request:text,args:{}},dir,file,null,()=>calls++)
+   assert.equal(result.code,'NO_SOURCE_REQUEST')
  }
- for(const [request] of cases)for(const action of ['develop','review','check'])assert.doesNotThrow(()=>authorize(action,request,5,{},2),request)
-})
-test('ambiguous source requests return guidance instead of dispatching on old snapshots',async t=>{
- const {dir,file,r}=tmp(t)
- const launch=async()=>{throw Error('launch must not be called')}
- const sync=await routeSource({...ctx,action:'sync',request:'拉取XYZ源码'},dir,file,r,launch)
- assert.equal(sync.ok,false)
- assert.equal(sync.status,'source_required')
- assert.equal(sync.dispatched,false)
- assert.equal(sync.error.code,'NO_SOURCE_REQUEST')
- assert.match(sync.next,/不要猜测远端|只汇报/)
- const url='https://github.com/example/project'
- const review=await routeSource({...ctx,action:'develop',request:'例如研究'+url},dir,file,r,launch)
- assert.equal(review.ok,false)
- assert.equal(review.status,'source_required')
- assert.equal(review.dispatched,false)
- assert.equal(review.error.code,'NO_SOURCE_REQUEST')
- assert.deepEqual(review.urls,[url])
+ assert.equal(calls,0)
 })

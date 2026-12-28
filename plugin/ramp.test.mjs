@@ -6,9 +6,8 @@ import {compile} from './core.mjs'
 import {checks} from './selfcheck.mjs'
 import {stress} from './stress.mjs'
 
-const pilot='在codex exec里面帮我代发，并行开到16个，先进行初步尝试确认能正常通过'
-const checkPilot='插件测试，'+pilot
-const approve='合格了',expand='加到32并发'
+const pilot={stage:'pilot',target:16},checkPilot=pilot
+const approve={stage:'approve'},expand={stage:'expand',target:32}
 const slots=(start,n)=>Array.from({length:n},(_,i)=>'task'+(start+i))
 
 // Only the scheduler's IO is simulated. Plans and all combined ownership checks are real.
@@ -39,7 +38,7 @@ function fixture(isTest=true){
    if(r.successor)r=records.get(r.successor.session)
    return structuredClone(r)
  }
- const run=(request,turn,action=isTest?'check':'develop')=>stageWork({request,turn,action},current(),io)
+ const run=(request,turn,action=isTest?'check':'develop')=>stageWork({request:'task',args:request,turn,action},current(),io)
  return {root,io,run,current,initial:()=>structuredClone(records.get(root.session)),batches,opened,merged,compiled}
 }
 
@@ -120,7 +119,7 @@ test('ambiguous text never authorizes new work and approvals cannot skip the pil
  assert.equal(await f.run(checkPilot,1,'status'),null)
  await assert.rejects(f.run(approve,1),{code:'NO_PILOT'})
  await assert.rejects(f.run(expand,1),{code:'NO_PILOT'})
- await assert.rejects(f.run(pilot,1),{code:'CHECK_SCOPE'})
+ await assert.rejects(f.run({stage:'pilot',target:33},1),{code:'INVALID_STAGE'})
  await assert.rejects(f.run(checkPilot,1,'develop'),{code:'SCOPE_CHANGED'})
  assert.equal(f.batches.length,0)
 })
@@ -132,10 +131,10 @@ test('replays, premature expansion and existing targets never enqueue duplicate 
  assert.equal((await f.run(expand,2)).dispatched,false)
  await assert.rejects(f.run(checkPilot,3),{code:'PILOT_EXISTS'})
  await f.run(approve,4)
- const stale=await stageWork({action:'check',request:approve,turn:5},f.initial(),f.io)
+ const stale=await stageWork({action:'check',request:'task',args:approve,turn:5},f.initial(),f.io)
  assert.equal(stale.dispatched,false)
  assert.equal(f.opened.length,1)
- for(const [request,turn] of [[approve,4],[approve,5],['加到16并发',6],['加到8并发',7]])
+ for(const [request,turn] of [[approve,4],[approve,5],[{stage:'expand',target:16},6],[{stage:'expand',target:8},7]])
    assert.equal((await f.run(request,turn)).dispatched,false)
  await f.run(expand,8)
  assert.equal((await f.run(expand,8)).dispatched,false)
@@ -198,7 +197,7 @@ test('raising a lower panel cap tops up the actual count without replacing a pre
  f.io.limit=8
  await f.run(approve,2)
  f.io.limit=16
- assert.equal((await f.run('加到16并发',3)).jobs,8)
+ assert.equal((await f.run({stage:'expand',target:16},3)).jobs,8)
  f.io.limit=32
  assert.equal((await f.run(expand,4)).jobs,16)
  assert.equal(f.current().extensions[0].slots.length,8)
@@ -207,8 +206,8 @@ test('raising a lower panel cap tops up the actual count without replacing a pre
 
 test('channel mismatch and intervening cancellation cannot activate the business account',async()=>{
  const f=fixture(false)
- await assert.rejects(f.run(checkPilot,1,'develop'),{code:'MODE_CHANGED'})
+ await assert.rejects(f.run(checkPilot,1,'check'),{code:'SCOPE_CHANGED'})
  await f.run(pilot,1,'develop')
- await assert.rejects(stageWork({request:approve,turn:3,lastCancellation:2,action:'develop'},f.current(),f.io),{code:'CANCELLED'})
+ await assert.rejects(stageWork({request:'task',args:approve,turn:3,lastCancellation:2,action:'develop'},f.current(),f.io),{code:'CANCELLED'})
  assert.equal(f.batches.length,1)
 })

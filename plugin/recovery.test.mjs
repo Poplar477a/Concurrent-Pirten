@@ -95,9 +95,9 @@ test('manual recovery binds a verified first repair and explicit unstarted slots
  await assert.rejects(snapshot(r.head))
 })
 test('preflight rejects trivial goals before standard instructions are appended',()=>{
- const task={task:'仅查看版本确认程序安装完成',files:['src/a.rs'],acceptance:'运行离线测试验证输出正确'}
- assert.throws(()=>preflight({project:'demo'},{tasks:[task]},'继续推进项目',32,planTasks),{code:'SHORT_TASK'})
- assert.throws(()=>preflight({session:'root'},{topics:['仅打印当前版本号']},'检查项目',32,planTasks),{code:'SHORT_TASK'})
+ const task={task:'仅查看版本确认程序安装完成',estimated_turns:2,files:['src/a.rs'],acceptance:'运行离线测试验证输出正确'}
+ assert.throws(()=>preflight({project:'demo'},{tasks:[task]},32,planTasks),{code:'SHORT_TASK'})
+ assert.throws(()=>preflight({session:'root'},{topics:['仅打印当前版本号']},32,planTasks),{code:'SHORT_TASK'})
 })
 test('an explicitly named conversation resolves from human messages only',()=>{
  const target='session-11111111-1111-1111-1111-111111111111'
@@ -121,4 +121,23 @@ test('active workspace owners block cross-session writes, but release on settlem
  for(const name of ['SRC/A.RS','src','src/a.rs/child'])await assert.rejects(check(name),{code:'WORKSPACE_BUSY'})
  fs.writeFileSync(out,'{"status":"finished"}')
  await check('src/a.rs')
+})
+
+test('generic audit failures resume only proven unfinished items, never provider or security errors',()=>{
+ const record={...r,maa:false}
+ const current=fixture()
+ const m=current.jobs[6]
+ Object.assign(m,{calls:20,error:{stage:'audit',code:'AUDIT_REVIEW'},flags:['no_committed_diff','audit_review'],streamFailure:null})
+ current.jobs[19]={slot:'task20',notStarted:true,flags:['not_started']}
+ const source={...plan,w:{tasks:plan.w.tasks.map(t=>({...t,owned_files:['lib/'+t.slot+'.ts']}))}}
+ const items=selection(record,current,source)
+ assert.deepEqual(items.files,['lib/task7.ts','lib/task20.ts'])
+ assert.deepEqual(describeRecovery(record,current).failed,[7,20])
+ for(const problem of [{error:{stage:'provider',code:'RATE_LIMITED'}},{error:{stage:'audit',code:'CONTENT_REVIEW'}},{secretFindings:['private']},{flags:['outside_ownership']},{error:{stage:'budget',code:'BUDGET_STOP'}},{dirtyCount:1},{commitCount:1}]){
+   const copy=structuredClone(current)
+   Object.assign(copy.jobs[6],problem)
+   assert.throws(()=>selection(record,copy,source),{code:'RECOVERY_BLOCKED'})
+ }
+ current.jobs[19].calls=1
+ assert.throws(()=>selection(record,current,source),{code:'RECOVERY_BLOCKED'})
 })

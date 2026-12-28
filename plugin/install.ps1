@@ -41,7 +41,7 @@ if(!$Uninstall){
  if((Test-Path -LiteralPath $dest) -and !(Test-Path -LiteralPath "$dest/.managed")){throw 'Unmanaged plugin folder'}
  New-Item -ItemType Directory -Path $dest -Force | Out-Null
  New-Item -ItemType File -Path "$dest/.managed" -Force | Out-Null
- $modules=Join-Path $HOME '.dsh/profiles/desktop/node_modules/dsh-pirten-workspaces-v295'
+ $modules=Join-Path $HOME '.dsh/profiles/desktop/node_modules/dsh-pirten-workspaces-v296'
  if((Test-Path -LiteralPath $modules) -and !(Test-Path -LiteralPath "$modules/.managed")){throw 'Unmanaged module'}
  New-Item -ItemType Directory -Path $modules -Force|Out-Null
  New-Item -ItemType File -Path "$modules/.managed" -Force|Out-Null
@@ -66,12 +66,12 @@ if(!$Uninstall){
  }finally{Pop-Location}
  $manifest=Join-Path $HOME '.dsh/profiles/desktop/package.json'
  $doc=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
- if(!$doc.dependencies['dsh-pirten-workspaces-v295']){
+ if(!$doc.dependencies['dsh-pirten-workspaces-v296']){
    $old=@($doc.dependencies.Keys | Where-Object {$_ -match '^dsh-pirten(?:-native|-workspaces(?:-v[0-9]+)?)$' -and $doc.dependencies[$_] -eq 'file:../../plugins/dsh-pirten-native'})
    foreach($legacy in $old){$doc.dependencies.Remove($legacy)}
-   $doc.dependencies['dsh-pirten-workspaces-v295']='file:../../plugins/dsh-pirten-native'
+   $doc.dependencies['dsh-pirten-workspaces-v296']='file:../../plugins/dsh-pirten-native'
    if($doc.dsh.profile.bundles){
-     $doc.dsh.profile.bundles=@($doc.dsh.profile.bundles | ForEach-Object {if($_ -in $old){'dsh-pirten-workspaces-v295'}else{$_}} | Select-Object -Unique)
+     $doc.dsh.profile.bundles=@($doc.dsh.profile.bundles | ForEach-Object {if($_ -in $old){'dsh-pirten-workspaces-v296'}else{$_}} | Select-Object -Unique)
    }
    $stage=$manifest+'.'+[guid]::NewGuid()
    [IO.File]::WriteAllText($stage,($doc|ConvertTo-Json -Depth 40))

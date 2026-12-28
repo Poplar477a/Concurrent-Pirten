@@ -22,6 +22,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
  syncBuiltinESMExports()
  const plans=new Map(),started=[],accepted=new Set()
  const merged=id=>({source:'/audit/'+id+'/combined',head:hash('merge'+id).slice(0,40)})
+ let genericFailure=null
  let short=true,changes=[],blocked=false,interrupted=null,bad=false,regression=true
  globalThis.testIO={
    savePlan:(id,plan)=>plans.set(id,structuredClone(plan)),
@@ -38,6 +39,14 @@ test('coordinator routes immutable successors, survives a cap change and does no
      const tasks=plans.get(id).w.tasks
      const slots=Object.fromEntries(tasks.map(({slot})=>[slot,{archived:true,commit:hash(id+slot).slice(0,40),sealed:true,gitAudit:'verified',lengthState:'ready',rulesVerified:true,
        completion:{source:'worker',state:accepted.has(id)?'complete':'pending'}}]))
+     if(id===genericFailure){
+       const failSlot=tasks.length===1?'task1':'task2'
+       for(const m of Object.values(slots))Object.assign(m,{gitVerified:true,pirtenModelMatched:true,highEffort:true,sessions:1,
+         outside:0,dirtyCount:0,uncommitted:false,calls:27})
+       Object.assign(slots[failSlot],{archived:false,commit:plans.get(id).head,commitCount:0,changed:0,gitAudit:'review',
+         completion:{state:'unknown'},flags:['audit_review','no_committed_diff'],error:{stage:'audit',code:'AUDIT_REVIEW'}})
+       return {slots,status:'needs_review',pause:{slot:failSlot,reason:'audit_review'},results:tasks.map(({slot})=>({slot,exit:slot===failSlot?1:0}))}
+     }
      if(id===interrupted){
        for(const m of Object.values(slots))Object.assign(m,{gitVerified:true,pirtenModelMatched:true,highEffort:true,sessions:1,
          outside:0,dirtyCount:0,uncommitted:false,calls:27})
@@ -62,7 +71,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
     .replace("import {rustAcceptance} from './rust-acceptance.mjs'","const {rustAcceptance}=globalThis.testIO")
     .replace('publicationChain,compareChain,touches','publicationChain,touches')
     .replace('digest,start,status,bindAccount,registered','digest,bindAccount')
-    .replace('savePlan,loadPlan,inspect,docker,vault,catalog,input','vault,catalog')
+    .replace('savePlan,loadPlan,inspect,docker,vault,input','vault')
    return {shortCircuit:true,format:'module',source:source+'\nconst {compareChain,start,status,registered,savePlan,loadPlan,inspect,docker,input}=globalThis.testIO\n'}
  }})
  t.after(()=>{
@@ -75,23 +84,26 @@ test('coordinator routes immutable successors, survives a cap change and does no
    fs.unlinkSync(join(root,'limits.json'))
    for(const folder of [dir,join(root,'native'),root,join(home,'.dsh','state'),join(home,'.dsh'),home])fs.rmdirSync(folder)
  })
- const {dispatch,externalRecovery,resumeLabel}=await import('./coordinator.mjs')
+ const {dispatch,externalRecovery}=await import('./coordinator.mjs')
  function limit(n){save(join(root,'limits.json'),{limit:n,confirmed:32,rev:1})}
  limit(32)
  const base=join(dir,'baseline.json')
  save(base,{source:'/workspace/existing',head:initial})
- function sessionFor(label){
+ function sessionFor(label,source={}){
    const session=hash(label)
-   save(join(dir,session+'.json'),{workspace,session,maa:true,project:'zone-'+session.slice(0,28),head:read(base).head,blank:false})
+   save(join(dir,session+'.json'),{workspace,session,maa:true,project:'zone-'+session.slice(0,28),head:read(base).head,blank:false,...source})
    return (action,args={},extra={})=>dispatch({action,session,workspace,turn:10,request,fromSource:true,args,...extra})
  }
  const main=sessionFor('primary')
  const jobs=Array.from({length:32},(_,i)=>item(i))
- const preview=await main('plan',{tasks:jobs})
+ const preview=await main('plan',{tasks:jobs,batchSize:4})
  assert.equal(preview.withinBudget,true,JSON.stringify(preview.error))
  assert.equal(preview.progress.remaining,28)
  assert.equal(started.length,0)
- const a=await main('develop',{tasks:jobs},{fromPlan:true})
+ const mismatch=await main('develop',{tasks:jobs,batchSize:8},{fromPlan:true})
+ assert.equal(mismatch.error.code,'PLAN_REQUIRED')
+ assert.equal(started.length,0)
+ const a=await main('develop',{tasks:jobs,batchSize:4},{fromPlan:true})
  assert.equal(a.status,'queued',JSON.stringify(a.error))
  assert.equal(a.jobs,4)
  const advance=()=>main('develop',{nextBatch:true})
@@ -104,7 +116,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
    const status=await main('status')
    assert.equal(status.progress.action,'nextBatch',JSON.stringify(status.error))
    assert.equal(status.progress.merged,count)
-   assert.equal((await main('status',{}, {turn:11,request:'监控'})).progress.action,'hold')
+   assert.equal((await main('status',{}, {turn:11,request:'监控'})).progress.action,'nextBatch')
    if(count===4){
      blocked=true
      assert.equal((await advance()).error.status,429)
@@ -181,10 +193,10 @@ test('coordinator routes immutable successors, survives a cap change and does no
  assert.equal(plans.get(started.at(-1)).w.parallel,6)
  accepted.add(started.at(-1))
  await autonomous('status',{},auto)
- const grouped=await full('plan',{tasks:jobs},user)
+ const grouped=await full('plan',{tasks:jobs,group:{size:4,groups:8}},user)
  assert.equal(grouped.layout.groups,8,JSON.stringify(grouped.error))
  const beforeGroups=started.length
- const all=await full('develop',{tasks:jobs},{...user,fromPlan:true})
+ const all=await full('develop',{tasks:jobs,group:{size:4,groups:8}},{...user,fromPlan:true})
  assert.equal(all.jobs,32,JSON.stringify(all.error))
  assert.equal(started.length,beforeGroups+1)
  assert.equal(plans.get(started.at(-1)).w.parallel,32)
@@ -195,7 +207,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const mid=sessionFor('mid')
  for(let i=0;i<12;i+=4)await submit(mid,jobs.slice(i,i+4))
  const change={turn:11,lastCancellation:0,request:'我期望的是一次性以4个一组并发8组'}
- const remainder={tasks:jobs.slice(12)}
+ const remainder={tasks:jobs.slice(12),group:{size:4,groups:8}}
  const selected=await mid('plan',remainder,change)
  assert.equal(selected.progress?.previous,12,JSON.stringify(selected.error))
  assert.equal(selected.progress.layout.groups,5)
@@ -229,7 +241,7 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const view=await recover('inspect',{request:'检查'})
  assert.deepEqual(view.recovery?.items,[7],JSON.stringify(view.error))
  assert.equal(view.recovery.accepted,19)
- for(const change of [{turn:10},{request:'检查'},{request:'监控'},{lastCancellation:10},{request:'只预检继续推进项目'}])
+ for(const change of [{turn:10},{request:''},{lastCancellation:10}])
    assert.equal((await recover('resume',change)).ok,false)
  bad=true
  assert.equal((await recover('resume')).error.code,'RECOVERY_BLOCKED')
@@ -242,11 +254,8 @@ test('coordinator routes immutable successors, survives a cap change and does no
  assert.equal(read(base).head,oldHead)
  regression=true
  const only={request:'只合并已验收部分，不调用模型'}
- const mergeGuidance=await recover('resume',only)
+ const mergeGuidance=await recover('inspect',only)
  assert.equal(mergeGuidance.dispatched,false)
- assert.equal(mergeGuidance.error,undefined)
- assert.ok(mergeGuidance.warnings.some(w=>w.code==='STATUS_ONLY'),JSON.stringify(mergeGuidance))
- assert.ok(mergeGuidance.warnings.some(w=>w.code==='NO_AUTHORITY'||w.code==='REVIEW_ONLY'),JSON.stringify(mergeGuidance))
  assert.equal(started.length,priorCount)
  const mergedResult=await recover('merge',only)
  assert.equal(mergedResult.recovery.merged,19,JSON.stringify(mergedResult.error))
@@ -255,9 +264,9 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const inspection=await externalRecovery(interrupted.slice(0,10))
  assert.equal(inspection.dispatched,false)
  assert.deepEqual(inspection.itemsToResume,['task7'],JSON.stringify(inspection.error))
- const consent={intent:resumeLabel,receipt:inspection.receipt,validUntil:inspection.validUntil}
+ const consent={confirm:true,receipt:inspection.receipt,validUntil:inspection.validUntil}
  assert.equal((await externalRecovery(interrupted,{...consent,receipt:'invalid'})).error.code,'STALE_RECOVERY')
- assert.equal((await externalRecovery(interrupted,{...consent,intent:'查看进度'})).error.code,'STALE_RECOVERY')
+ assert.equal((await externalRecovery(interrupted,{...consent,confirm:'true'})).error.code,'STALE_RECOVERY')
  assert.equal((await externalRecovery(interrupted,{...consent,validUntil:0})).error.code,'STALE_RECOVERY')
  assert.equal(started.length,priorCount)
  const recovered=await externalRecovery(interrupted,consent)
@@ -296,6 +305,22 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const resumed=await repeated('develop',b,{...another,fromPlan:true})
  assert.equal(resumed.jobs,1,JSON.stringify(resumed.error))
  }
+ const urls=['https://github.com/Poplar477a/document-intelligence-platform','https://github.com/IPADS-SAI/Mobiinfer-Android']
+ const comparison=sessionFor('independent-review',{maa:false,urls})
+ const compare={topics:['查明离线索引导出格式和依赖','确认手机端模型加载和内存要求']}
+ const directive={request:'我希望把'+urls.join('和')+'相结合形成在手机上运行的离线知识库，先进行分析怎么结合，派遣并发研究两个仓库'}
+ const declined=await comparison('plan',compare,{request:'只预检，不派发'})
+ assert.equal(declined.dispatched,false)
+ const beforeReview=started.length
+ assert.equal((await comparison('review',compare,{request:''})).error.code,'NO_AUTHORITY')
+ assert.equal(started.length,beforeReview)
+ const actual=await comparison('review',compare,directive)
+ assert.equal(actual.jobs,2,JSON.stringify(actual))
+ for(const job of plans.get(started.at(-1)).w.tasks){
+   assert.ok(job.task.includes('PIRTEN-SOURCES.json'))
+   assert.ok(!job.task.includes('我希望把'))
+ }
+ assert.equal(started.length,beforeReview+1)
  const series=sessionFor('dependencies')
  const writers=[item(90),{...item(91),files:item(90).files},item(92)]
  const planned=await series('plan',{tasks:writers})
@@ -311,4 +336,31 @@ test('coordinator routes immutable successors, survives a cap change and does no
  assert.equal((await series('status')).progress.action,'done')
 
 
+
+ const generic=sessionFor('generic',{maa:false})
+ assert.equal((await generic('develop',{tasks:[item(101),item(102)]})).jobs,2)
+ genericFailure=started.at(-1)
+ accepted.add(genericFailure)
+ const probe=await generic('recover',{mode:'inspect'},{turn:11,request:'Review the interrupted run'})
+ assert.deepEqual(probe.recovery.items,[2])
+ const recoveredGeneric=await generic('recover',{mode:'resume'},{turn:11,request:'Resolve the pending work'})
+ assert.equal(recoveredGeneric.jobs,1,JSON.stringify(recoveredGeneric.error))
+ const registeredGeneric=read(join(dir,hash('generic')+'.json'))
+ assert.equal(registeredGeneric.partial.tests.kind,'git-audit')
+ assert.equal(registeredGeneric.partial.tests.ran,false)
+ genericFailure=started.at(-1)
+ assert.equal(plans.get(genericFailure).head,registeredGeneric.next.head)
+ const childPath=join(root,genericFailure)
+ fs.mkdirSync(childPath)
+ const outcome=join(childPath,'outcome.json')
+ save(outcome,{status:'needs_review',pause:{slot:'task1',reason:'audit_review'},results:[{slot:'task1',exit:1}],started:{executing:1,prepared:1}})
+ try{
+   const again=await generic('recover',{mode:'resume'},{turn:12,request:'Fix it'})
+   assert.equal(again.jobs,1,JSON.stringify(again.error))
+   assert.deepEqual(plans.get(started.at(-1)).w.tasks[0].owned_files,item(102).files)
+   assert.equal((await generic('recover',{mode:'resume'},{turn:12})).ok,false)
+ }finally{
+   fs.unlinkSync(outcome)
+   fs.rmdirSync(childPath)
+ }
 })

@@ -244,7 +244,7 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
           if(input.rev!==p.rev||input.account!==p.account||typeof input.paused!=='boolean')return end(409,'{}')
           next={ok:true,operatorUntil:setOperatorPause(state,p.account,input.until??0,input.paused)}
         }else if(req.url==='/remedy'){
-          if(!/^[a-f0-9]{64}$/.test(input.batch)||!input.receipt||!input.validUntil||!input.intent)return end(400)
+          if(!/^[a-f0-9]{64}$/.test(input.batch)||!input.receipt||!input.validUntil||input.confirm!==true)return end(400)
           const result=await externalRecovery(input.batch,input)
           next={ok:result.ok,code:result.error?.code,dispatched:!!result.dispatched,jobs:result.jobs}
         }else if(req.url==='/emergency'){

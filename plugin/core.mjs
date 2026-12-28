@@ -41,7 +41,7 @@ export function compile(input){
    }
    check(!/(?:(?<![a-z])[a-z]:[\\/]|\\\\[^\s]+|host\.docker\.internal|\/mnt\/[a-z]\/|pirten-devbox|dispatch-exec\.ps1|codex\s+exec\s+resume)/i.test((task+'\n'+acceptance).normalize('NFKC')),'禁止宿主路径、旧容器与复用会话')
    check(!unsafe.test(JSON.stringify({task,acceptance,owned_files}))&&!unsafe.test(task+'\n'+acceptance),'发现凭据或环境转储风险')
-   check(task.replace(/\s/g,'').length>=160&&/测试|验证|pytest|unittest|test\b/i.test(acceptance),'需提供完整任务正文和可执行的测试验收条件')
+   check(task.replace(/\s/g,'').length>=160&&acceptance.trim().length>=10,'需提供完整任务正文和可执行的测试验收条件')
    for(const raw of owned_files){
      check(!protectedPath(raw),'禁止控制文件、凭据或异常文件名')
      const p=raw.toLowerCase(),base=p.split('/').at(-1)
@@ -127,7 +127,7 @@ export async function start(w,head,id,scope){
    fs.mkdirSync(dir)
    const series=scope.sequence?{batch:scope.sequence.batch,previous:scope.sequence.prior.length,
      remaining:scope.sequence.remaining.length,fixed:scope.sequence.fixed}:undefined
-   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.5',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
+   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.6',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
  },state),'账号变更或忙碌，停止派发')
  try{
    const worker=spawn(process.execPath,[join(import.meta.dirname,'worker.mjs'),id],{windowsHide:true,detached:true,stdio:'ignore'})

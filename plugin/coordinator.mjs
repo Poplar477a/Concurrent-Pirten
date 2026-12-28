@@ -7,24 +7,23 @@ import {requireTransport,transportState} from './transport.mjs'
 import {seriesPolicy,requireSettled,continuedRequest,makeBatch,progressView,batchEvidence} from './continuity.mjs'
 import {offlineEvidence} from './verification.mjs'
 import {assessmentPlan,needsAssessment,completionCounts,reviewRows,handoffPage} from './handoff.mjs'
-import {dispatchWidth,capacity,groupLayout,reviews,preflight,evidence,diagnosis,planNext,overview,snapshotView} from './mediation.mjs'
+import {dispatchWidth,groupLayout,reviews,preflight,evidence,diagnosis,overview,snapshotView} from './mediation.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {createHash,randomUUID} from 'node:crypto'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {wave,compile,digest,start,status,bindAccount,registered} from './core.mjs'
-import {savePlan,loadPlan,inspect,docker,vault,catalog,input} from './isolation.mjs'
+import {savePlan,loadPlan,inspect,docker,vault,input} from './isolation.mjs'
 import {collectAudited,runAcceptance,verifyPythonCandidate} from './acceptance.mjs'
-import {dispatchInquiry,stagedPlugin} from './parallel-intent.mjs'
-import {requestIntent,stageDecision} from './intent.mjs'
+import {sourceOptions,publicSources} from './intent.mjs'
 import {launchSource,readSync,showSync} from './source-job.mjs'
 import {fault,fail,redact} from './safety.mjs'
 import {readZone,readZoneReference,readOutcome,readFinal,validateStoredPlan} from './state.mjs'
 import {policy} from './limits.mjs'
 import {operatorPause,cooldown,removeVerified} from './lifecycle.mjs'
 import {finishPending} from './unstarted.mjs'
-import {continueIntent,sourcesFor,nextJobs} from './inherit.mjs'
+import {sourcesFor,nextJobs} from './inherit.mjs'
 import {rampRequest,rampView,stageWork,audited} from './ramp.mjs'
 import {stress,checkSize} from './stress.mjs'
 import {checks,seed} from './selfcheck.mjs'
@@ -42,69 +41,16 @@ async function zone(op,r,src={}){
 }
 const taskRules='请先核对现有源码、测试入口与实际依赖，再依据任务逐项验证。只在列出的独占文件中新增或修改，保持相邻模块的既有公开接口和默认行为。使用本地可用的工具完成正常路径、边界条件与异常输入的离线验证。记录具体测试命令和实际结果，说明未验证事项。出现与授权范围冲突的情况立即停止。完成时核对改动文件，确保没有临时产物或无关修改，通过验证后仅提交指定文件并汇报结论。'
 export function planTasks(project,jobs){
- const w=wave.parse({project,parallel:jobs.length,tasks:jobs.map(({task,files,acceptance},i)=>{
+ const w=wave.parse({project,parallel:jobs.length,tasks:jobs.map(({task,files,acceptance,estimated_turns=24},i)=>{
  if(typeof task!=='string'||task.trim().length<10)fail('TASK_REQUIRED','任务缺少具体目标')
  if(/[\w.+-]+@[\w.-]+\.\w+|\b1[3-9]\d{9}\b|\b[\w-]{48,}\b/.test(task+acceptance))fail('PRIVACY','请先移除潜在个人信息或长标识')
- return {slot:'task'+(i+1),estimated_turns:24,owned_files:files,task:task+'\n'+taskRules,acceptance}
+ return {slot:'task'+(i+1),estimated_turns,owned_files:files,task:task+'\n'+taskRules,acceptance}
  })})
  compile(w)
  return w
 }
-const denied=/(?:无需执行|不能执行|不必|不需要|勿|别做|终止|不派发|不调用|不运行|不执行|别执行|不测试|不开发|不修改|不改动|不写入|只问|仅询问|不授权|先停|不要|不许|取消|暂缓|先别|停止|禁止|暂不|不再|不得|别再|不用|无需|不允许|不确认|不同意|先不|拒绝|只(?:做|需要)?分析|仅讨论|do not|don't|cancel)/i
-const statusOnlyPattern=/(?:只|仅|先)(?:做|给|到|要|看|进行|输出|制定|提供|列出)?(?:派发|分工|拆分|任务|开发|复核)?(?:预检|方案|计划|规划|分工|拆分)|(?:不|勿|别)(?:要|再)?(?:派发|下发|重派|开工|启动|跑代理)|dry[ -]?run/i
-const statusCheckPattern=/(?:工作区|隔离区|准备结果|构建工具|编译环境|取源|拉取|同步).{0,16}(?:状态|情况|正常|创建|就绪|准备好|完成|成功|可用)|(?:检查|确认|看看|查询|查看|只查).{0,12}(?:工作区|隔离区|准备结果|已有记录)/
-const briefContinuationPattern=/^\s*(?:继续|好的?|接着|继续执行|继续推进|下一步|可以)[。！!\s]*$/u
-const previewOrderPattern=/(?:只|仅|先)(?:做|给|到|要|看|进行|输出|制定|提供|列出)?(?:派发|分工|拆分|任务|开发|复核)?(?:预检|方案|计划|规划|分工|拆分)|(?:不|勿|别)(?:要|再)?(?:派发|下发|重派|开工|启动|跑代理)|dry[ -]?run/i
-const checkRunPattern=/(运行|执行|启动|进行|开始|并发|测试一下|请测试|跑)/i
-const checkTopicPattern=/(测试|压测|验证|回归|test)/i
-const checkPluginPattern=/(插件|plugin)/i
-const checkExcludedPattern=/(如何|怎么|示例|假设|举例|上次|状态|进度)/
-const reviewTopicPattern=/(检查|分析|研究|验证|支持|评估|排查|实现|定位|复核|审查|review|investigate)/i
-const reviewExcludedPattern=/(举例|例如|比如|进度|状态|上次|历史|演示|规则讨论|怎么使用|禁止派发|不派发|不执行|不调用)/
-const recycleConfirmPattern=/^\s*(?:确认|同意|可以|请回收|请清理|回收|清理)(?:本次|当前|工作区|副本|回收|清理|容器|会话|的|并|[。！! ，,])*$/u
-const providerConflictPattern=/(?:command[ -]?code|不(?:要|用|走|允许|调用|使用)?\s*pirten)/i
-// Natural-language heuristics are advisory only. They describe what the wording
-// appears to ask for so callers can surface guidance without throwing.
-export function intentWarnings(action,request,turn,r={},n){
- const warnings=[]
- const text=typeof request==='string'?request:''
- const state=r??{}
- const add=(code,message,next)=>{const item=next===undefined?{code,message}:{code,message,next};warnings.push(item)}
- if(['check','review','develop'].includes(action)&&providerConflictPattern.test(text))
-   add('PROVIDER_CONFLICT','隔离工作仅使用 Pirten，不自动切换或代投其他平台','如用户明确要求其他平台，请先确认；隔离任务只调用 Pirten 工具')
- if(['check','review','develop'].includes(action)&&(dispatchInquiry(text)||statusOnlyPattern.test(text)))
-   add('STATUS_ONLY','本轮未授权启动新工作','只核对已有进度或直接回答')
- if(['review','develop'].includes(action)){
-   if(briefContinuationPattern.test(text)&&!state.blank)
-     add('STATUS_ONLY','本轮仅接续已有进度','直接读取已有准备和审计状态，不启动额外任务')
-   if(statusCheckPattern.test(text))
-     add('STATUS_ONLY','仅检查已有工作','使用 pirten_workspace 或 pirten_status，不重新取源或派发')
- }
- if(action==='check'&&n===32&&!/(压测|压力测试|并发回归|并发测试)/.test(text))
-   add('CHECK_SCOPE','需要明确的并发测试要求','仅当用户明确要求插件 32 并发压测时才扩大规模')
- if(!text.trim()||denied.test(action==='review'?text.replace(/(?:请勿|不要|不得|禁止|不)(?:修改|写入|改动|改|开发)(?:业务)?(?:文件|代码|源码)?/g,'只读'):text))
-   add('NO_AUTHORITY','当前用户意图未授权此操作','仅分析需求或查询状态')
- if(action==='check'&&(!checkRunPattern.test(text)||!checkTopicPattern.test(text)||!checkPluginPattern.test(text)||checkExcludedPattern.test(text)))
-   add('CHECK_NOT_REQUESTED','需要明确的插件测试要求','仅在用户明确要求运行插件测试或压测时执行')
- if(action==='review'&&(!reviewTopicPattern.test(text)||reviewExcludedPattern.test(text)))
-   add('NOT_REVIEW','本轮没有明确复核意图','先确认用户是否要求复核；否则只回答或查询状态')
- if(action==='sync'&&!requestIntent({request:text},state).source)
-   add('NO_SOURCE_REQUEST','本轮没有明确的取源要求','需要用户原话中的公开仓库链接或已绑定来源，不要猜测远端')
- if(action==='recycle'&&(!state.preview||turn!==state.preview+1||!recycleConfirmPattern.test(text)))
-   add('PREVIEW_REQUIRED','需先预览，再单独确认回收','先用 pirten_recycle 预览，再在下一轮单独确认')
- if(action==='develop'){
-   if(/复核|审查|实现路径|实现方法/.test(text)&&!/(?:并|同时|然后|再|直接)(?:进行)?(?:修复|修改|开发|编写|实现代码)/.test(text))
-     add('REVIEW_ONLY','复核仅允许独立审计报告，请按问题拆分 topics','复核或审查请求改走 pirten_review；确需修改时明确修复范围')
-   if(state.blank){
-     if(!state.proposal||turn!==state.proposal.turn+1||/(但|修改|改为|改成|不过|等一下|先等等|不做|只做)/.test(text)||!/^\s*(?:确认|同意|批准|可以|按方案|开始|执行|好的?|yes|approved)/i.test(text))
-       add('CONFIRM_REQUIRED','先分析新项目需求，下一轮由用户主动确认方案','先由用户确认方案，再启动空白项目开发')
-   }else if(!/(修改|开发|重写|修复|实现|添加|加入|补充|编写|推进|执行|继续|落地|完成|implement|fix|build)/.test(text)||/(研究|方案|评估|如何|怎么|只读|仅检查|仅分析|只检查|只分析)/.test(text)||/(检查|分析|排查)/.test(text)&&!/(?:并|然后|同时|直接|再|顺手|顺便|以及|并且)(?:进行)?(?:修复|修改|实施|实现|解决|开发|添加|加入)|(?:修复|修改|实现).{0,20}并(?:检查|分析|排查)/.test(text))
-     add('REVIEW_ONLY','需求仅支持复核或需要确认修改意图','先确认修改授权；仅复核时改走 pirten_review')
- }
- return warnings
-}
 export function authorize(action,request,turn,r={},n){
- const text=typeof request==='string'?request:''
+ if(!request?.trim())fail('NO_AUTHORITY','缺少用户消息')
  const state=r??{}
  const blank=!!state.blank
  // Only structured state and numeric budget limits remain hard failures.
@@ -112,13 +58,11 @@ export function authorize(action,request,turn,r={},n){
    fail('PREVIEW_REQUIRED','需先预览，再单独确认回收')
  if(action==='develop'&&blank&&(!state.proposal||turn!==state.proposal.turn+1))
    fail('CONFIRM_REQUIRED','先分析新项目需求，下一轮由用户主动确认方案')
- if(['develop','review'].includes(action)&&n>Math.min(capacity(text,blank),blank?state.proposal?.ceiling??32:32)){
+ if(['develop','review'].includes(action)&&n>Math.min(32,blank?state.proposal?.ceiling??32:32)){
    fail('FANOUT','超过本轮任务预算','合并重复范围并按自然边界减少任务数')
  }
  return true
 }
-const noDispatchWarnings=new Set(['PROVIDER_CONFLICT','STATUS_ONLY','NO_AUTHORITY','REVIEW_ONLY','CONFIRM_REQUIRED','PREVIEW_REQUIRED','CHECK_SCOPE','CHECK_NOT_REQUESTED','NOT_REVIEW','NO_SOURCE_REQUEST'])
-const blockingWarnings=(action,request,turn,r,n)=>intentWarnings(action,request,turn,r,n).filter(w=>noDispatchWarnings.has(w.code))
 export function countJobs(jobs){
  const count=f=>jobs.filter(f).length
  return {total:jobs.length,executing:count(m=>m.running===true),withCalls:count(m=>m.calls>0),
@@ -293,16 +237,9 @@ async function open(ctx,dir,file){
   if(old.workspace===workspace&&old.id&&registered(old.id)&&fs.existsSync(join(state,old.id,'outcome.json')))await publish(old,dir,f)
  }
  let src=fs.existsSync(base)?read(base):null
- if(src&&/从零|新建独立|全新项目/.test(request))fail('PROJECT_EXISTS','该工作区已有项目，请为新项目单独创建工作区')
- if((!src||/上游|官方|原版|最新|当前/.test(request))&&!/此前|旧版|之前的改动|之前的实现/.test(request)&&fs.existsSync(join(dir,'upstream.json')))src=read(join(dir,'upstream.json'))
- if(!src&&!/(从零|新建|空白)/.test(request)){
-  const available=(await catalog()).filter(p=>p.valid&&p.clean&&!p.project.startsWith('zone-')&&!p.project.startsWith('src-'))
-  const official=available.filter(p=>/^maa-npu-[a-f0-9]{12}$/.test(p.project))
-  const isMAA=requestIntent(ctx).maa
-  if(isMAA&&official.length!==1)fail('NEED_SOURCE','尚未选定可核验的官方源码','仅在用户明确要求同步后调用 pirten_sync，不得猜测旧基线')
-  const chosen=isMAA?official[0]:available.find(p=>request.includes(p.project))
-  if(chosen)src={source:'/workspace/'+chosen.project,head:chosen.head}
- }
+ if(src&&ctx.action==='propose')fail('PROJECT_EXISTS','当前工作区已有项目')
+ const upstream=join(dir,'upstream.json')
+ if(!src&&ctx.action!=='propose'&&fs.existsSync(upstream))src=read(upstream)
  r.maa=!!(src&&!src.urls&&(/^\/workspace\/maa-/.test(src.source)||fs.existsSync(join(dir,'isolated-maa.json'))))
  if(r.maa)save(join(dir,'isolated-maa.json'),{workspace})
  if(src?.urls)r.urls=src.urls
@@ -325,15 +262,11 @@ export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone
  const prior=join(dir,'upstream.json')
  const saved=fs.existsSync(prior)?read(prior):null
  const record={...r,sync:sync||(!r?.id&&saved?.urls?{urls:saved.urls,state:'ready'}:undefined)}
- const intent=requestIntent(ctx,record,bound)
- const decision=stageDecision(action,ctx,record,bound)
- if(['review','develop','sync'].includes(action)&&/https?:\/\//i.test(ctx.request)&&!intent.urls&&/取源|拉取|仓库|克隆|github\.com|gitlab\.com|gitee\.com/i.test(ctx.request))
-   fail('SOURCE_URL','无法确认全部仓库地址或数量','仅接受 1 至 8 个公开 HTTPS 仓库根地址，可附 #分支、标签或提交')
- if(['review','develop'].includes(action)&&intent.urls&&!intent.source)
-   return sourceGuidance(action,'NO_SOURCE_REQUEST','本轮未授权取源，不会派发到旧快照','仅在用户明确要求取源或给出公开仓库链接时调用 pirten_sync；本轮只汇报或回答，不启动任务',{urls:intent.urls})
- if(decision==='NO_SOURCE_REQUEST')
-   return sourceGuidance(action,decision,'缺少明确的公开仓库取源请求','需要用户原话中的公开仓库链接或已绑定来源，不要猜测远端；本轮只汇报或回答，不启动取源',{bound})
- if(decision==='SYNC'){
+ const intent=sourceOptions(ctx,record,bound)
+ if(intent.invalid)fail('SOURCE_URL','无法确认公开仓库地址')
+ if(action==='sync'&&!intent.urls&&!intent.maa)
+   return sourceGuidance(action,'NO_SOURCE_REQUEST','没有已绑定的来源','公开仓库使用用户提供的链接，内置 MAA 来源可选 source=maa',{bound})
+ if(action==='sync'&&sync?.turn!==turn&&!['pending','unknown'].includes(sync?.state)){
    if(r?.recycled)fail('RECYCLED','本次工作区已回收')
    const owner=r||{workspace,session,project:'zone-'+session.slice(0,28),sourceOnly:true}
    owner.maa=!intent.urls
@@ -341,16 +274,13 @@ export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone
    return launch(dir,file,owner,turn,intent.setup,intent.urls)
  }
  if(sync&&['pending','unknown'].includes(sync.state))return showSync(sync)
- if(decision==='PREPARE_FIRST'||action==='workspace'&&intent.preparing&&sync?.turn!==turn){
-   return {ok:action==='workspace',status:'source_required',kind:'existing',bound:false,git:false,
-     next:intent.urls?'一次调用 pirten_sync 绑定全部公开仓库，再按 repositories.path 核实文件':'先用 pirten_sync 取源并准备所需工具。不能提前复核、开发或使用旧快照'}
- }
+ const requested=publicSources(ctx.request)
+ if(['workspace','review','develop','plan'].includes(action)&&requested.length&&
+    JSON.stringify(requested)!==JSON.stringify(sync?.urls||r?.urls||saved?.urls))
+   return {ok:action==='workspace',status:'source_required',kind:'existing',bound:false,git:false,next:'pirten_sync 可一次绑定这组仓库。'}
  if(!sync)return null
  const view=showSync(sync)
- if(decision==='CACHED'||sync.state!=='ready')return view
- if(decision==='PREPARATION_ONLY'||decision==='BUILD_UNAVAILABLE'){
-   return {...view,ok:false,error:fault({code:decision,message:'本轮只准备源码与工具，未授权研究或修改代码',next:'汇报准备结果，到此停止'},action)}
- }
+ if(action==='sync'||sync.state!=='ready')return view
  if(!/^[a-f0-9]{40}$/.test(sync.head)||sync.bound!==hash('sync:'+session+':'+sync.head))fail('SOURCE_OWNER','取源副本归属不一致')
  const sid=sync.bound,child=join(dir,sid+'.json')
  if(ctx.maintenance&&!fs.existsSync(child))fail('TARGET_NOT_FOUND','指定对话尚无隔离任务')
@@ -405,7 +335,8 @@ async function latest(r,dir){
  return {head:tip.head,owner,from:owner.next,changes,advanced:true}
 }
 const previewKey=(ctx,tasks)=>hash(JSON.stringify([ctx.session,ctx.turn,ctx.request,
-  tasks.map(t=>[t?.task,t?.files,t?.acceptance])]))
+  ctx.args?.group?.size,ctx.args?.group?.groups,ctx.args?.batchSize,
+  tasks.map(t=>[t?.task,t?.files,t?.acceptance,t?.estimated_turns])]))
 function checkPreview(ctx,file,base){
  const tasks=ctx.args?.tasks
  if(!Array.isArray(tasks))return false
@@ -434,9 +365,11 @@ const repair=Symbol('verified interrupted slots')
 async function recoveryFlow(ctx,r,dir,file,mode){
  if(!r?.id)fail('NO_RECOVERY','本会话没有需要恢复的任务')
  const s=await summary(r)
- if(mode==='inspect'&&!s.recovery)return {...s,dispatched:false,next:'当前没有可恢复的响应流中断'}
+ if(mode==='inspect'&&!s.recovery)return {...s,dispatched:false,next:'当前没有可恢复项'}
  const plan=await verifiedPlan(r)
- const selected=selection(r,s,plan,ctx[external]?.manual)
+ if(!r.repairOf&&s.jobs?.some(m=>m.notStarted))verifyUnstarted(r,s)
+ const manual=ctx[external]?.manual??(r.repairOf&&!r.maa?await manualProof(r,dir,plan,s):undefined)
+ const selected=selection(r,s,plan,manual)
  if(mode!=='merge'&&shortOriginal(s)){
    if(mode==='inspect')return {...s,dispatched:false,next:'原会话过短，禁止通过新会话补救。'+emergencyRepairHint}
    fail('ORIGINAL_SESSION_REQUIRED','原会话过短或用量未知，禁止派生新会话','保留封存记录，不重投。只核对原会话的真实未完成工作。'+emergencyRepairHint)
@@ -446,7 +379,7 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  for(const [i,t] of pending.entries()){
    if(selected.drafts.includes(t.slot)){
      const ref=await draftProof(r,t,s.jobs.find(m=>m.slot===t.slot),unsafe)
-     if(ctx[external]?.manual&&ref.proof!==ctx[external].manual.proofs[t.slot])stale()
+     if(manual&&ref.proof!==manual.proofs[t.slot])stale()
      drafts['task'+(i+1)]=ref
    }
  }
@@ -461,28 +394,16 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  const active=policy()
  const view={drafts:selected.drafts.length,accepted:accepted.length,merged:r.partial?.count||0,items:failed.map(t=>Number(t.slice(4))),files,tests:r.partial?.tests}
  if(mode==='inspect')return {status:'needs_review',dispatched:false,recovery:view,
-   next:'已核实中断项。若本轮用户在中断之后授权继续开发，直接调用 pirten_recover(mode=resume)。只要求合并时用 merge。查询时到此汇报。'}
+   next:'已核实中断项。pirten_recover 的 resume 可接续未完成项，merge 仅合并已验收成果。'}
  if(!['plan','merge','resume'].includes(mode))fail('INVALID_RECOVERY','无效的恢复方式')
- if(mode!=='merge'){
-   // Merging is selected by the structured mode argument. Wording that looks
-   // merge-only is reported as guidance instead of a hard error, and never
-   // starts model work.
-   const mergeOnly=/^(?:请)?(?:只|仅)?(?:验证并|复测并)?合并(?:已验收|已通过|成功|已完成|合格)(?:的)?(?:部分|成果|任务|提交)(?:[，,](?:不调用模型|不派发|不消耗额度))?[。！! ]*$/.test(String(ctx.request||'').trim())
-   const warnings=intentWarnings('develop',ctx.request,ctx.turn,r,tasks.length)
-   if(mergeOnly)warnings.unshift({code:'STATUS_ONLY',message:'仅授权合并，不能启动模型任务',next:'已验收部分请调用 pirten_recover(mode=merge)；不要启动模型任务'})
-   const blocking=warnings.filter(w=>noDispatchWarnings.has(w.code))
-   if(blocking.length)return {ok:false,status:'needs_review',dispatched:false,recovery:view,warnings:blocking,code:blocking[0].code,
-     next:'本轮请求措辞未明确授权启动模型任务，未派发。'+(blocking.find(w=>w.next)?.next||'仅汇报现状或等待明确授权。')}
- }
- const authority={...ctx,request:ctx.request.replace('修好','修复').replace('合并开始下一轮','合并并继续推进下一轮')}
- authorize('develop',authority.request,ctx.turn,r,tasks.length)
- checkRecoveryRequest(authority,r,selected,active,plan,current())
+ authorize('develop',ctx.request,ctx.turn,r,tasks.length)
+ checkRecoveryRequest(ctx,r,selected,active,plan,current())
  if(mode!=='merge')await checkWriters(dir,r,files)
  if(mode==='resume')requireTransport(state,active)
  if(mode!=='merge'&&operatorPause(state,active.account))fail('OPERATOR_PAUSE','本机已暂停新增会话，保留在途任务')
  const wait=cooldown(state,active.account)
  if(wait)throw Object.assign(Error('账号限流保护中'),{status:429,retryAfter:Math.ceil(wait/1000)})
- const preview=preflight(r,{tasks},ctx.request,active.limit,planTasks)
+ const preview=preflight(r,{tasks},active.limit,planTasks)
  if(mode==='plan'){
    save(file+'.preview',{key:previewKey(ctx,ctx.args.tasks),head:current(),account:active.account,provider:active.provider,recovery:key})
    return {...preview,recovery:view,revision:current().slice(0,12),
@@ -496,9 +417,10 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  if(!r.published&&accepted.length){
    const {next,bundle}=await combineAudited(r,s,true)
    if(bundle.length!==accepted.length||bundle.some(t=>!accepted.includes(t.slot)))fail('AUDIT_MISMATCH','部分成果清单不匹配')
-   const manual=ctx[external]?.manual
-   const tests=manual?await verifyPythonCandidate(next,manual.root,bundle.length):await verifyTrial(r,next,bundle)
-   checkRecoveryRequest(authority,r,selected,policy(),plan,current())
+   // A Git-only merge is not evidence that project integration tests ran.
+   const tests=manual?.root?await verifyPythonCandidate(next,manual.root,bundle.length):
+     r.maa?await verifyTrial(r,next,bundle):{kind:'git-audit',ran:false,revision:next.head}
+   checkRecoveryRequest(ctx,r,selected,policy(),plan,current())
    if(selection(r,await summary(r),await verifiedPlan(r),manual).key!==key)stale()
    if(r.kit)next.kit=r.kit
    r.partial={key,count:accepted.length,failed,head:next.head,tests}
@@ -514,11 +436,11 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  const step={current:tasks,drafts,account:active.account,provider:active.provider,repairOf:r.id,repairedItems:view.items,
    progress:{batch:(r.progress?.batch||1)+1,previous,size:tasks.length,remaining:0,
     total:previous+tasks.length,limit:tasks.length,fixed:true}}
- return followUp({...authority,turn:ctx.maintenance?r.dispatchedTurn:ctx.turn,action:'develop',args:{tasks},[repair]:from,[batchStep]:step},dir,file,r)
+ return followUp({...ctx,turn:ctx.maintenance?r.dispatchedTurn:ctx.turn,action:'develop',args:{tasks},[repair]:from,[batchStep]:step},dir,file,r)
 }
 async function developmentStep(ctx,r,dir){
  const {request,turn,args={}}=ctx
- const grant=seriesPolicy(request,r)
+ const grant=seriesPolicy(args,r)
  if(!grant&&!args.nextBatch)return
  const base=ctx[verifiedBase]
  const refreshed=turn>r.dispatchedTurn&&base.advanced&&(ctx.action==='plan'||base.rechecked)&&
@@ -527,8 +449,7 @@ async function developmentStep(ctx,r,dir){
  const same=r.id&&!refreshed&&(r.dispatchedTurn>=turn||repeated)
  let previous,previousEvidence
  if(args.nextBatch&&!r.id)fail('NO_REMAINING','没有已登记的后续批次')
- const groupChange=grant?.group&&r.progress&&!r.progress.fixed&&turn>r.dispatchedTurn&&
-   (/(?:剩余|余下|继续推进|原计划|原清单)/.test(request)||/^(?:我期望的是|我希望的是|请)?(?:一次性)?(?:以|按)?[，,。！! ]*$/.test(grant.group.rest))
+ const groupChange=grant?.group&&r.progress&&!r.progress.fixed&&turn>r.dispatchedTurn
  if(same||args.nextBatch||groupChange){
    if(!groupChange||same||args.nextBatch)continuedRequest(ctx,r)
    const s=await summary(r)
@@ -537,16 +458,7 @@ async function developmentStep(ctx,r,dir){
    previousEvidence=batchEvidence(s.jobs)
    if(s.jobs.length!==previous.w.tasks.length)fail('AUDIT_MISMATCH','上批审计项数不完整')
  }
- const pinnedLayout=!!(groupChange&&previous?.scope?.sequence&&!args.nextBatch&&
-   ctx.lastCancellation<r.dispatchedTurn&&/^(?:我期望的是|我希望的是|请)?(?:一次性)?(?:以|按)?[，,。！! ]*$/.test(grant.group.rest))
- if(!args.nextBatch&&!pinnedLayout){
-   // Preview-only or read-only wording never creates an execution grant.
-   const blocking=blockingWarnings('develop',request,turn,r,args.tasks?.length||1)
-   if(blocking.length){
-     if(ctx.action==='plan')return
-     return
-   }
- }
+ const pinnedLayout=!!(groupChange&&previous?.scope?.sequence&&!args.nextBatch)
  const step=makeBatch({ctx,r,active:policy(),previous,previousEvidence,policy:grant,jobs:args.tasks,compilePlan:planTasks,
     changes:base.changes,rechecked:ctx.action==='plan'||base.rechecked,newTurn:repeated&&!args.nextBatch&&!pinnedLayout})
  // An explicit continuation can only consume the previously approved frozen queue.
@@ -590,9 +502,8 @@ export function nextAction(r,ctx,s){
  const from=tip?.from||(r.review?{source:'/workspace/'+r.project,head:r.head}:r.published&&r.next)
  if(!from||!/^[0-9a-f]{40}$/.test(from.head))return null
  const n=ctx.action==='review'?(ctx.args?.topics?.length||1):ctx.args?.tasks?.length||1
- const rampPilot=ctx.action==='develop'&&rampRequest(ctx.request)?.type==='pilot'&&!stagedPlugin(ctx.request)
+ const rampPilot=ctx.action==='develop'&&rampRequest(ctx.args)?.type==='pilot'
  if(!step?.resume&&!rampPilot){
-   if(blockingWarnings(ctx.action,ctx.request,ctx.turn,r,n).length)return null
    authorize(ctx.action,ctx.request,ctx.turn,{blank:false},n)
  }
  return successor(r,ctx,from)
@@ -601,7 +512,7 @@ function successor(r,ctx,from){
  const key=r.id||hash('base:'+r.head)
  const session=hash('next:'+r.session+':'+key+':'+ctx.turn+':'+from.head)
  return {from,record:{workspace:r.workspace,session,project:'zone-'+session.slice(0,28),head:from.head,
-   blank:false,maa:r.maa,kit:from.kit||r.kit,previousJob:key}}
+   blank:false,maa:r.maa,...(r.urls?{urls:r.urls}:{}),kit:from.kit||r.kit,previousJob:key}}
 }
 async function followUp(ctx,dir,file,r){
  const s=await summary(r)
@@ -616,7 +527,7 @@ async function followUp(ctx,dir,file,r){
    const proof=await zone('open',record,from)
    if(proof.head!==from.head)fail('BASE_CHANGED','后续工作基线不一致')
  }
- const stagedPilot=rampRequest(ctx.request)?.type==='pilot'
+ const stagedPilot=rampRequest(ctx.args)?.type==='pilot'
  if(stagedPilot)await prepare()
  // A failed preflight, toolchain or cooldown must not hide the last successful batch.
  const result=await handle({...ctx,session:record.session,[newRecord]:{record,prepare:stagedPilot?null:prepare}},dir,child)
@@ -629,12 +540,15 @@ async function followUp(ctx,dir,file,r){
 async function handle(ctx,dir,file){
  const {action,workspace,session,request,turn}=ctx
  let args=ctx.args||{}
+ if(!request.trim()&&(['check','review','develop','sync','propose'].includes(action)||action==='recover'&&args.mode==='resume'||action==='recycle'&&args.confirm))
+   fail('NO_AUTHORITY','自动通知不带用户授权')
+ if(action==='develop'&&[args.stage,args.nextBatch,args.resumeUnstarted].filter(Boolean).length>1)fail('MIXED_PLAN','接续方式冲突')
  let r=ctx[newRecord]?.record??(fs.existsSync(file)?readZone(file,{workspace,session,project:'zone-'+session.slice(0,28)},{legacyHeadless:true}):null)
  if(r&&(r.workspace!==workspace||r.session!==session||r.project!=='zone-'+session.slice(0,28)))fail('BINDING_MISMATCH','工作区归属不一致')
  if(r?.testSession){
    const sid=hash('test:'+session)
    if(r.testSession!==sid)fail('BINDING_MISMATCH','测试副本归属不一致')
-   if(['result','status','recycle','diagnose','inspect','plan'].includes(action)||action==='check'&&(continueIntent(request)||rampRequest(request)))return handle({...ctx,session:sid},dir,join(dir,sid+'.json'))
+   if(['result','status','recycle','diagnose','inspect','plan'].includes(action)||action==='check'&&(args.inherit===true||args.resumeUnstarted===true||rampRequest(args)))return handle({...ctx,session:sid},dir,join(dir,sid+'.json'))
    if(action==='workspace')return handle({...ctx,session:sid},dir,join(dir,sid+'.json'))
    fail('ALREADY_DISPATCHED','本对话已有测试，请查询结果，不重复派发')
  }
@@ -654,7 +568,7 @@ async function handle(ctx,dir,file){
  }
  if(action==='recover')return recoveryFlow(ctx,r,dir,file,args.mode??'inspect')
  if(action==='status'||action==='result'||action==='diagnose'){
-   if(!r)return {status:'idle',next:'先绑定当前工作区'}
+   if(!r)return {status:'idle',next:'当前会话暂无任务。公开仓库可用 pirten_sync 获取，已有项目可用 pirten_workspace 查看。'}
    let s=await summary(r)
    let assessed=[],skipped=[]
    if(action==='result'&&args.assessments!==undefined){
@@ -726,11 +640,10 @@ async function handle(ctx,dir,file){
    if(s.verification&&action==='result')await overview(r)
    return {...s,...(r.published&&!r.recycled?snapshotView(r):{}),diverged:r.diverged,published:r.published,dispatched:false}
  }
- const ramp=rampRequest(request)
+ const ramp=rampRequest(args)
  if(ramp&&['develop','check'].includes(action)){
-   if(ramp.type==='pilot'&&stagedPlugin(request)!==(action==='check'))fail('MODE_CHANGED','试跑模式与用户要求不符')
    if(ramp.type==='pilot'&&action==='develop'&&r?.id&&!r.test&&!r.ramp)return followUp(ctx,dir,file,r)
-   if(ramp.type==='pilot'&&action==='check'&&stagedPlugin(request)){
+   if(ramp.type==='pilot'&&action==='check'){
      if(r?.blank&&!r.id&&!r.test&&!r.proposal&&!r.recycled){
        const sid=hash('test:'+session)
        const result=await handle({...ctx,session:sid},dir,join(dir,sid+'.json'))
@@ -749,12 +662,9 @@ async function handle(ctx,dir,file){
  if(r?.ramp?.stage==='pilot'&&['develop','check','review'].includes(action))return {...await summary(r),dispatched:false}
  let parents
  if(action==='check'){
-   const count=checkSize(request)
+   const count=checkSize(args.count)
    authorize(action,request,turn,{},count)
-   const blocking=blockingWarnings(action,request,turn,r??{},count)
-   if(blocking.length)return {status:'preview',dispatched:false,code:blocking[0].code,warnings:blocking,
-     next:'本轮请求措辞未明确授权启动新工作，未派发任何任务。'+(blocking.find(w=>w.next)?.next||'先核对用户原意；只汇报或等待明确授权。')}
-   if(r?.test&&continueIntent(request)&&/仅启动未执行的槽位/.test(request)&&!r.supplement&&count===32)return finishPending(r,dir,file,save)
+   if(r?.test&&args.resumeUnstarted&&!r.supplement&&count===32)return finishPending(r,dir,file,save)
    if(r?.blank&&!r.id&&!r.proposal&&!r.recycled&&!r.test){
     // The DSH session remains bound to the original worktree. Test in a sibling with a separate owner.
     const sid=hash('test:'+session)
@@ -764,10 +674,10 @@ async function handle(ctx,dir,file){
     return result
    }
    if(r){
-    if(!continueIntent(request)||count!==32||r.lastCheckTurn>=turn)fail('ALREADY_TESTED','已登记独立回归，查询状态即可')
+    if(args.inherit!==true||count!==32||r.lastCheckTurn>=turn)fail('ALREADY_TESTED','已登记独立回归，查询状态即可')
     parents=await sourcesFor(r,digest)
    }else{
-    if(continueIntent(request))fail('NO_PREVIOUS','本会话没有上一轮可接续的测试')
+    if(args.inherit===true)fail('NO_PREVIOUS','本会话没有上一轮可接续的测试')
     r={workspace,session,project:'zone-'+session.slice(0,28),test:true,count}
     r.head=await seed(r.project,workspace,session,count===32)
     save(file,r)
@@ -775,16 +685,14 @@ async function handle(ctx,dir,file){
  }else if(!r)r=await open(ctx,dir,file)
  if(r.recycled)return {status:'recycled',next:'当前会话已完成回收，保留审计'}
  if(action==='inspect'){
-   if(planNext(ctx))return {status:'plan_next',dispatched:false,next:'请先基于已有证据调用 pirten_plan 做初步分工预检，不必继续翻页。若预检后仍缺少关键证据可再定位。不得将预检当作授权。'}
    const current=await latest(r,dir)
    const data=await evidence(current.owner,args)
    if(current.advanced)data.baselineAdvanced=true
-   if(ctx.inspections>=4)data.nextAction='已多次定位源码。仅规划或派发时，现在就用 pirten_plan 预检分工，具体实现细节由执行者后续核查。仅当缺少关键边界证据时再定向读取。'
    return data
  }
  if(action==='plan'){
-   const grant=seriesPolicy(request,r)
-   const preview=preflight(r,args,request,policy().limit,planTasks,!!grant&&!grant.group&&!ramp)
+   const grant=seriesPolicy(args,r)
+   const preview=preflight(r,args,policy().limit,planTasks,!!grant&&!grant.group&&!ramp)
    if(preview.mode==='develop'&&!r.test)await checkWriters(dir,r,args.tasks.flatMap(j=>j.files))
    if(ramp)return preview
    if(preview.mode==='develop'&&r.id&&!r.test&&!r.review&&!r.ramp){
@@ -802,7 +710,7 @@ async function handle(ctx,dir,file){
    const info={...preview,revision:base.head.slice(0,12),baselineAdvanced:!!base.advanced}
    if(!step)return info
    return {...info,withinBudget:true,suggestedParallel:step.current.length,progress:step.progress,
-     next:step.layout?'整份分组清单已校验。一次调用 pirten_develop(usePlan=true) 启动全部分组，统一核验所有交接。':'已校验整个清单。按当前开发授权调用 pirten_develop(usePlan=true)，只启动本批。后续按交接和 progress.action 继续。'}
+     next:step.layout?'分组清单已校验。pirten_develop(usePlan=true) 可启动全部分组。':'清单已校验。pirten_develop(usePlan=true) 可启动本批。'}
  }
  if(action==='workspace'){
    const proof=await zone('inspect',r)
@@ -817,7 +725,7 @@ async function handle(ctx,dir,file){
  }
  if(action==='propose'){
    if(!r.blank||r.id||!args.summary?.trim())fail('INVALID_PROPOSAL','仅空白项目可登记需求摘要')
-   r.proposal={turn,summary:redact(args.summary),ceiling:capacity(request,true)}
+   r.proposal={turn,summary:redact(args.summary),ceiling:32}
    save(file,r);return {status:'await_user',summary:r.proposal.summary}
  }
  if(action==='recycle'){
@@ -829,6 +737,7 @@ async function handle(ctx,dir,file){
    if(r.id&&!r.test&&!r.review)await combineAudited(r,s)
    if(!args.confirm){r.preview=turn;save(file,r);return {status:'preview',copies:1,containers:s.jobs?.filter(m=>!m.released).length||0,retained:'Git 归档与可恢复副本'}}
    authorize(action,request,turn,r)
+   if(args.confirm!==true)fail('PREVIEW_REQUIRED','待确认清理范围')
    for(const m of s.jobs||[])if(!m.released){
     const batch=batchFor(r,m.slot)
     const path=join(state,batch,m.slot+'.final')
@@ -839,9 +748,10 @@ async function handle(ctx,dir,file){
    return {status:'recycled',retained:'审计和恢复副本'}
  }
  if(r.test&&action!=='check')fail('TEST_ONLY','回归区不接收业务任务')
+ if(action==='develop'&&r.blank&&args.confirm!==true)fail('CONFIRM_REQUIRED','新项目方案确认后传 confirm=true')
  if(action==='develop'&&args.nextBatch&&(args.tasks!==undefined||args.usePlan||args.resumeUnstarted))fail('MIXED_PLAN','接续清单请单独使用 nextBatch')
  if(action==='develop'&&r.id&&args.resumeUnstarted===true){
-   if(args.tasks!==undefined||!/^继续执行原32项Rust重写开发测试，仅启动未执行的槽位[。！]?$/.test(request.trim()))fail('RESUME_SCOPE','只允许接续原批次未启动任务')
+   if(args.tasks!==undefined)fail('RESUME_SCOPE','只允许接续原批次未启动任务')
    return finishPending(r,dir,file,save,true)
  }
  if(action==='review'&&!ctx[newRecord]&&!ramp&&!r.blank)ctx={...ctx,[verifiedBase]:await latest(r,dir)}
@@ -854,14 +764,9 @@ async function handle(ctx,dir,file){
    ctx={...ctx,[verifiedBase]:base}
    const step=await developmentStep(ctx,r,dir)
    if(step){
-     args={tasks:step.current,parallel:args.parallel}
+     args={tasks:step.current,parallel:args.parallel,confirm:args.confirm}
      ctx={...ctx,args,[batchStep]:step}
    }
- }
- if(['review','develop'].includes(action)&&!ctx[batchStep]?.resume){
-   const blocking=blockingWarnings(action,request,turn,r??{},Array.isArray(args.tasks)?args.tasks.length:Array.isArray(args.topics)?args.topics.length:1)
-   if(blocking.length)return {status:'preview',dispatched:false,code:blocking[0].code,warnings:blocking,
-     next:'本轮请求措辞未明确授权启动新工作，未派发任何任务。'+(blocking.find(w=>w.next)?.next||'先核对用户原意；只汇报或等待明确授权。')}
  }
  if(!r.id&&!ctx[newRecord]&&ctx[verifiedBase]?.advanced){
    authorize(action,request,turn,r,args.tasks?.length||args.topics?.length||1)
@@ -872,19 +777,19 @@ async function handle(ctx,dir,file){
  if(action==='review'&&r.blank)fail('NO_PROJECT','暂无已有项目基线','确认业务项目或按新项目流程分析，不能追问内部标识')
  const review=action==='review'
  r.review=review
- const jobs=parents?nextJobs(parents):r.test?(r.count===32?stress:checks):review?reviews(session,r.urls?'仅使用 PIRTEN-SOURCES.json 所列本地快照。'+r.urls.reduce((text,url,i)=>text.replaceAll(url,'项目'+(i+1)),request).replace(/(?:拉取|下载|克隆|同步)(?:最新|远程|上游|项目|公开|源|\s)*(?:源码|代码|仓库)/g,'使用已备源码'):request,args.topics):args.tasks
+ const jobs=parents?nextJobs(parents):r.test?(r.count===32?stress:checks):review?reviews(session,args.topics,!!r.urls):args.tasks
  if(review)r.reports=Object.fromEntries(jobs.map((j,i)=>['task'+(i+1),j.files[0]]))
  if(!Array.isArray(jobs)||!jobs.length)fail('TASK_REQUIRED','缺少具体开发任务')
  const step=ctx[batchStep]
  if(!step?.resume)authorize(action,request,turn,r,jobs.length)
- if(!r.test)preflight(r,review?{topics:args.topics??['检查相关实现、变更路径与验证方法']}:{tasks:jobs},request,policy().limit,planTasks)
+ if(!r.test)preflight(r,review?{topics:args.topics}:{tasks:jobs},policy().limit,planTasks)
  const w=planTasks(r.project,r.proposal?jobs.map(j=>({...j,task:'已确认目标 '+r.proposal.summary+'\n'+j.task})):jobs)
  if(action==='develop'&&!r.test)await checkWriters(dir,r,jobs.flatMap(j=>j.files))
  if(action==='develop'&&!r.test&&jobs.some(j=>j.files.some(f=>f.endsWith('.rs')))){
    const {prepareToolchain}=await import('./toolchain.mjs')
    r.kit=(await prepareToolchain({rust:true})).kit
  }
- const layout=step?.layout??(review?groupLayout(request,jobs.length,policy().limit):undefined)
+ const layout=step?.layout??(review?groupLayout(args.group,jobs.length,policy().limit):undefined)
  if(layout&&jobs.length>layout.target)fail('GROUP_CAPACITY','当前上限不足以同时启动各组，请先核对上限')
  if(!r.test)w.parallel=dispatchWidth(args.parallel,jobs.length,policy().limit,layout)
  const scope=bindAccount({native:true,...(step?.repairOf?{repairOf:step.repairOf,repairedItems:step.repairedItems,drafts:step.drafts}:{}),...(layout?{layout}:{}),...(step?{sequence:step.sequence}:{}),...(r.kit?{kit:r.kit}:{}),...(parents?{parents,previous:r.id}:{}),test:!!r.test,mode:review?'review':'implement',maxTasks:jobs.length,fingerprint:hash(JSON.stringify([workspace,session,turn,request,r.head]))})
@@ -912,7 +817,6 @@ async function handle(ctx,dir,file){
 // External maintenance resolves the exact original record. Never follow a stale
 // "resume" click into a successor, even if the successor has since failed.
 const external=Symbol('external-recovery')
-export const resumeLabel='新开会话接手已核实的开发任务并继续执行'
 export async function externalRecovery(prefix,approval){
  if(typeof prefix!=='string'||!/^[a-f0-9]{6,64}$/.test(prefix))fail('INVALID_BATCH','请输入面板中的批次前缀')
  const ids=fs.readdirSync(state).filter(n=>/^[a-f0-9]{64}$/.test(n)&&n.startsWith(prefix))
@@ -931,16 +835,26 @@ export async function externalRecovery(prefix,approval){
  if(matches.length!==1)fail('BINDING_MISMATCH','批次归属记录无法唯一核实')
  const r=matches[0]
  return dispatch({workspace:r.workspace,session:r.session,action:'recover',maintenance:id,turn:r.dispatchedTurn,
-   request:approval?.intent||'',args:{mode:approval?'resume':'inspect'},[external]:{id,approval}})
+   request:approval?JSON.stringify({batch:id,mode:'resume'}):'',args:{mode:approval?'resume':'inspect'},[external]:{id,approval}})
 }
-// An explicit operator inspection can authorize a single follow-up to a
-// first repair. Automatic recovery still refuses all repair chains.
+// No slot classified from a missing file alone may be resubmitted.
+function verifyUnstarted(r,s){
+ const check=ok=>{if(!ok)fail('RECOVERY_SCOPE','未启动项的执行记录或所属批次不一致')}
+ const path=join(state,r.id),out=readOutcome(join(path,'outcome.json'))
+ const unstarted=s.jobs.filter(m=>m.notStarted).map(m=>m.slot)
+ check(out.status==='needs_review'&&out.pause?.reason==='audit_review'&&Array.isArray(out.results)&&out.results.length===s.jobs.length-unstarted.length&&
+   out.started?.executing===out.results.length&&out.started?.prepared===out.results.length&&
+   new Set(out.results.map(x=>x.slot)).size===out.results.length&&
+   out.results.every(x=>s.jobs.some(j=>j.slot===x.slot&&!j.notStarted&&j.exit===x.exit))&&
+   unstarted.every(slot=>!fs.readdirSync(path).some(n=>n.startsWith(slot+'.'))))
+ return unstarted
+}
 async function manualProof(r,dir,plan,s){
  const check=ok=>{if(!ok)fail('RECOVERY_SCOPE','二次中断的接手凭证或未启动记录不一致')}
  const parents=fs.readdirSync(dir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n)).map(n=>readZone(join(dir,n),{workspace:r.workspace},{legacyHeadless:true})).filter(t=>t.id===r.repairOf)
  check(parents.length===1)
  const parent=parents[0],link=parent.successor
- check(!parent.repairOf&&parent.workspace===r.workspace&&parent.published&&parent.next.head===r.head&&
+ check(parent.workspace===r.workspace&&(parent.published?parent.next?.head:parent.head)===r.head&&
    link?.session===r.session&&r.session===hash('next:'+parent.session+':'+parent.id+':'+link.turn+(link.baseline?':'+link.baseline:''))&&
    (!link.baseline||link.baseline===r.head)&&r.repairedItems.length===plan.w.tasks.length)
  const before=await verifiedPlan(parent)
@@ -950,15 +864,10 @@ async function manualProof(r,dir,plan,s){
      return prev&&JSON.stringify(prev.owned_files)===JSON.stringify(t.owned_files)&&prev.acceptance===t.acceptance
    }))
  const root=plan.w.tasks[0].owned_files[0].split('/')[0]
- check(/^[a-zA-Z0-9_][\w-]*$/.test(root))
- const path=join(state,r.id),out=readOutcome(join(path,'outcome.json'))
- const unstarted=s.jobs.filter(m=>m.notStarted).map(m=>m.slot)
- check(out.status==='needs_review'&&out.pause?.reason==='audit_review'&&out.results.length===s.jobs.length-unstarted.length&&
-   out.started?.executing===out.results.length&&out.started.prepared===out.results.length&&
-   new Set(out.results.map(x=>x.slot)).size===out.results.length&&
-   out.results.every(x=>s.jobs.some(j=>j.slot===x.slot&&!j.notStarted&&j.exit===x.exit))&&
-   unstarted.every(slot=>!fs.readdirSync(path).some(n=>n.startsWith(slot+'.'))))
- const manual={batch:r.id,root,unstarted,proofs:{}}
+ const python=!r.maa&&/^[a-zA-Z0-9_][\w-]*$/.test(root)&&plan.w.tasks.every(t=>t.owned_files.every(f=>f.startsWith(root+'/'))&&
+   t.owned_files.some(f=>f.startsWith(root+'/tests/test_')&&f.endsWith('.py')))
+ const unstarted=verifyUnstarted(r,s)
+ const manual={batch:r.id,root:python?root:undefined,unstarted,proofs:{}}
  const selected=selection(r,s,plan,manual)
  for(const t of selected.pending.filter(t=>selected.drafts.includes(t.slot))){
    manual.proofs[t.slot]=(await draftProof(r,t,s.jobs.find(m=>m.slot===t.slot),unsafe)).proof
@@ -1008,6 +917,7 @@ async function inspectSealed(ctx,dir,file){
  let selectionView
  try{
    if(shortOriginal(s))fail('ORIGINAL_SESSION_REQUIRED','原会话过短或用量未知，禁止新开会话补救','保留封存记录，不重投。只核对原会话的真实未完成工作。'+emergencyRepairHint)
+   if(!r.repairOf&&s.jobs?.some(m=>m.notStarted))verifyUnstarted(r,s)
    if(r.repairOf)ctx[external].manual=await manualProof(r,dir,plan,s)
    const selected=selection(r,s,plan,ctx[external]?.manual)
    const tip=read(join(dir,'baseline.json'))
@@ -1025,7 +935,7 @@ async function inspectSealed(ctx,dir,file){
  const validUntil=approval?.validUntil??Date.now()+600000
  const receipt=hash(JSON.stringify([id,r.workspace,r.session,selectionView.key,active.rev,report,validUntil,ctx[external].manual]))
  if(!approval)return {...report,receipt,validUntil,itemsToResume:selectionView.failed}
- if(approval.intent!==resumeLabel||approval.receipt!==receipt||!Number.isSafeInteger(validUntil)||
+ if(approval.confirm!==true||approval.receipt!==receipt||!Number.isSafeInteger(validUntil)||
     validUntil<Date.now()||validUntil>Date.now()+600000)fail('STALE_RECOVERY','补救凭证失效，请重新检查')
  return recoveryFlow(ctx,r,dir,file,'resume')
 }

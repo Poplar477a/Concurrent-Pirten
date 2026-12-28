@@ -14,10 +14,10 @@ test('bundle YAML keeps required spaces and references the packaged plugin',()=>
  assert(preset.includes('__PIRTEN_RULES__'))
  const patch=read('cordis.patch.yml')
  const pkg=JSON.parse(read('package.json'))
- assert.match(patch,/^ *- id: plugin-pirten-workspaces-v295\r?$/m)
+ assert.match(patch,/^ *- id: plugin-pirten-workspaces-v296\r?$/m)
  assert(!patch.includes('plugin-pirten-workspaces-280'))
- assert(patch.includes('dsh-pirten-workspaces-v295'))
- assert(pkg.name.includes('v295'))
+ assert(patch.includes('dsh-pirten-workspaces-v296'))
+ assert(pkg.name.includes('v296'))
  assert(pkg.engines?.node,'package.json must declare the Node floor for node:sqlite')
 })
 

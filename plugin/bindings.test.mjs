@@ -6,9 +6,8 @@ import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
 import {bindingStats} from './bindings.mjs'
 import {bindAgents,contextOf} from './native.mjs'
-import {capacity,preflight,reviews} from './mediation.mjs'
-import {authorize,intentWarnings,planTasks} from './coordinator.mjs'
-import {stageDecision} from './intent.mjs'
+import {preflight,reviews} from './mediation.mjs'
+import {authorize,planTasks} from './coordinator.mjs'
 const hash=s=>createHash('sha256').update(s).digest('hex')
 function agent(id,origin='user'){
  const entries=new Set()
@@ -79,21 +78,14 @@ test('preflight only then two parallel reviews in the same conversation',()=>{
  const follow='派遣两个并发检查全局交叉复核确认技术实现路径'
  const session=hash('existing'),r={session,project:'zone-'+session.slice(0,28)}
  const topics=['核对推理后端与 Rust 边界','复核跨平台构建及推理回退路径']
- assert.equal(stageDecision('sync',{request,turn:1},r),'SYNC')
  assert.doesNotThrow(()=>authorize('review',request,1,r,2))
- assert.ok(intentWarnings('review',request,1,r,2).some(w=>w.code==='STATUS_ONLY'))
- const plan=preflight(r,{topics},request,32,planTasks)
+ const plan=preflight(r,{topics},32,planTasks)
  assert.equal(plan.count,2)
  assert.equal(plan.dispatched,false)
  assert.equal(plan.channel,'pirten')
- assert.equal(capacity(follow),2)
- assert.equal(capacity('并发开到十六'),16)
- assert.equal(capacity('三十二路复核'),32)
  authorize('review',follow,2,r,2)
- assert.throws(()=>authorize('review',follow,2,r,3))
- assert.doesNotThrow(()=>authorize('develop',follow,2,r,2))
- assert.ok(intentWarnings('develop',follow,2,r,2).some(w=>w.code==='REVIEW_ONLY'))
- assert.equal(planTasks(r.project,reviews(session,follow,topics)).tasks.length,2)
+ authorize('review',follow,2,r,3)
+ assert.equal(planTasks(r.project,reviews(session,topics)).tasks.length,2)
 })
 
 import {checkedTasks} from './native.mjs'
@@ -104,12 +96,17 @@ test('reuse only successful same-turn development previews and still validate ca
  const receipt=data=>({type:'tool/result',data:{message:{toolCallId:'one',content:[{text:JSON.stringify(data)}]}}})
  const read=(...events)=>checkedTasks({snapshotEvents:()=>events})
  assert.deepEqual(read(call,receipt(result)),tasks)
+ for(const options of [{group:{size:4,groups:8}},{batchSize:4},{}]){
+   const grouped={...call,data:{...call.data,arguments:JSON.stringify({tasks,...options})}}
+   const saved=checkedTasks({snapshotEvents:()=>[grouped,receipt(result)]},true)
+   assert.deepEqual(saved,{tasks,group:options.group,batchSize:options.batchSize})
+ }
  for(const mutation of [{ok:false},{withinBudget:false},{count:31},{mode:'review'},{dispatched:true}])
     assert.throws(()=>read(call,receipt({...result,...mutation})),/PLAN_REQUIRED/)
  for(const event of [{type:'turn/start'},{type:'user/message'},call])
     assert.throws(()=>read(call,receipt(result),event),/PLAN_REQUIRED/)
- authorize('develop','执行32并发重写任务测试',3,{},32)
- assert.throws(()=>authorize('develop','执行16并发重写任务测试',3,{},32))
+ assert.throws(()=>authorize('develop','任意文本',3,{},33))
+ assert.equal(authorize('develop','执行16并发重写任务测试',3,{},32),true)
 })
 
 import {untouchedRust} from './unstarted.mjs'

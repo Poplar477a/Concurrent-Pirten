@@ -38,10 +38,7 @@ export const stress=topics.map(([name,topic])=>{
  const file=py?'test_'+name+'.py':name+'.test.mjs'
  return {task:'为插件编写独立离线回归测试，专题为 '+topic+'。只测试已有代码，使用'+(py?'Python 标准库 unittest':'Node 内置 node:test 和 assert')+'。只使用合成样本，不接触实际服务。涉及磁盘时必须显式使用独立临时目录并传入各接口，不能访问真实账号状态。发现缺陷只在测试注释中记录，报告测试实际结果。严禁启动外部服务。',files:[file],acceptance:'运行 '+(py?'python3 -B -m unittest ':'node --test ')+file+' 验证正反例，检查提交范围。'}
 })
-export function checkSize(request){
- const normalized=request.normalize('NFKC')
- const sizes=[...normalized.matchAll(/(\d+)\s*(?:路|个?并发|个?代理|个?任务)/g)].map(m=>+m[1])
- if(!sizes.length)return 2
- if(new Set(sizes).size!==1||![2,32].includes(sizes[0])||/最多|小于|低于|不到|不超过|降至|限为|是否|能否|可以吗|[?？]/.test(normalized))throw Object.assign(Error('请明确本次插件测试规模，支持常规两项或明确的 32 并发压测'),{code:'CHECK_SCOPE'})
- return sizes[0]
+export function checkSize(count=2){
+ if(![2,32].includes(count))throw Object.assign(Error('测试规模为 2 或 32'),{code:'CHECK_SCOPE'})
+ return count
 }

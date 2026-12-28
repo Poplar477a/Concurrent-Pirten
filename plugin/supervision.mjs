@@ -87,7 +87,7 @@ export function notifyWhenDone(agent,workspace,session,root=home,now=Date.now())
  if(age>15*60*1000||age<0)return false
  const out=rollup(root,r)
  if(!out?.closed||out.eligible===undefined&&age<150000)return false
- const text='隔离插件自动验收通知。仅汇报已有结果，不是用户指令，禁止派发、重试、删除或扩大范围。先查 pirten_status 并遵循 assessment.next。仅对读过的正文逐项提交，空页直接汇报。归档及调用长度不能替代任务验收。请用简短中文说明实际并发、低于 18 次的会话数、提交归档、回收、未通过及合并复验结果。未取得回归结果时不能称为全绿。数据 '+JSON.stringify(out)
+ const text='隔离批次结束。自动通知，不含新的用户授权。交接正文与验收证据见 pirten_result。 '+JSON.stringify(out)
  const msg=Object.freeze({role:'user',id:randomUUID(),content:[{type:'text',text}],
    source:{kind:'pirten-supervision',form:'notice',summary:'隔离批次已结束，归档 '+out.verified+' / '+out.total}})
  try{writeFileSync(sent,JSON.stringify({at:now,summary:out}),{flag:'wx'})}

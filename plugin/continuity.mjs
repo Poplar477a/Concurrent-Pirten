@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto'
 import {eligibleLength} from './handoff.mjs'
 import {touches,replan} from './baseline.mjs'
-import {capacity,dispatchNumbers,groupIntent,groupLayout,fileWaves,compileSeries} from './mediation.mjs'
-import {cancelledAfter,validateExpansion} from './parallel-intent.mjs'
+import {groupLayout,fileWaves,compileSeries} from './mediation.mjs'
+import {validateExpansion} from './parallel-intent.mjs'
 import {fail} from './safety.mjs'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
@@ -18,22 +18,14 @@ export function batchEvidence(jobs){
 const uniqueGoal=t=>hash(t.task.normalize('NFKC').replace(/\s+/g,'').toLowerCase())
 const scopeFor=f=>[f.slice(0,f.lastIndexOf('/')+1),f.split('.').at(-1)].join('|')
 const compact=t=>({task:uniqueGoal(t),owned_files:t.owned_files})
-const resume=/^(?:请)?(?:继续|接着)(?:按原计划|执行|推进|完成|处理|派发)*(?:原计划|剩余(?:任务|工作|批次)|下一批|后续批次)?[。！! ]*$/u
-export function seriesPolicy(request,r){
- const group=groupIntent(request)
- const s=group?.rest??dispatchNumbers(request)
- if((!s&&!group)||cancelledAfter([request])||r.blank||r.ramp||r.test||r.recycled||r.diverged||
-    /只做|仅做|只改|仅改|仅限|只允许|先做|先改|先跑|先试|单批|(?:一|1)批(?:就|后|为止)|试跑|试运行|初步尝试|等我|待确认|确认后|先停|暂停|不要|不许|不得|禁止|仅预检|只到预检|只读|压测|插件测试|[?？]/u.test(s)||
-    !group&&(/一次性|一次提交/.test(s)||!/(?:分批|连续推进|逐批|接续推进|继续推进|持续推进|自主推进|推进到完成|直到完成|全部完成|完成全部|完成剩余|继续执行剩余)/u.test(s)))return null
- if(group)return {width:capacity(request),total:32,batches:32,group}
- const limits=[...s.matchAll(/(?:共计|合计|总计|至多|最多|限定|总共|仅|只)?(\d+)(?:个?(?:任务|会话|智能体|代理|模块)|项|份)/g)]
- const total=Math.min(32,...limits.filter(m=>!/每批(?:最多|不超过)?$/.test(s.slice(0,m.index))).map(m=>Number(m[1])))
- const batches=Math.min(32,...[...s.matchAll(/(\d+)批/g)].map(m=>Number(m[1])))
- const widths=[...s.matchAll(/每批(?:最多|不超过)?(\d+)/g)].map(m=>Number(m[1]))
- const concurrency=s.replace(/\d+个?任务/g,'')
- const width=Math.min(total,...widths,capacity(concurrency+(widths.length?'并发'+Math.min(...widths):'')))
- if(width<1||total<1||batches<1)fail('FANOUT','本轮没有可用的开发任务额度')
- return {width,total,batches}
+export function seriesPolicy(args,r){
+ if(r.blank||r.ramp||r.test||r.recycled||r.diverged)return null
+ const {group,batchSize}=args
+ if(group&&batchSize!==undefined)fail('GROUP_CONFLICT','分组并发与串行分批参数冲突')
+ if(group)groupLayout(group,1,32)
+ if(batchSize!==undefined&&(!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>32))fail('FANOUT','批次大小应在 1 到 32 之间')
+ if(!group&&!batchSize&&!args.tasks?.length)return null
+ return {width:group?group.size*group.groups:batchSize??32,total:32,batches:32,...(group?{group}:{})}
 }
 
 export function requireSettled(r,s,head){
@@ -56,11 +48,6 @@ export function continuedRequest(ctx,r){
  if(same&&!pinned)fail('REQUEST_CHANGED','当前请求发生变化，不能沿用本轮授权')
  if(ctx.turn<r.dispatchedTurn||ctx.lastCancellation>=r.dispatchedTurn)
     fail('CANCELLED','原计划已被暂停或变更，不自动恢复')
- if(ctx.args?.nextBatch){
-   if(!same&&!resume.test(ctx.request.trim())&&!(pinned&&seriesPolicy(ctx.request,r)))
-     fail('NO_AUTHORITY','本轮没有明确要求继续原计划')
-   if(cancelledAfter([ctx.request]))fail('CANCELLED','本轮要求已变化')
- }
  return same||pinned||!!ctx.args?.nextBatch
 }
 
@@ -108,7 +95,7 @@ export function makeBatch({ctx,r,active,previous,policy,jobs,compilePlan,changes
    for(const old of prior.filter(t=>!t.retired))for(const job of proposed)validateExpansion([old],[job],1)
    return makeBatch({ctx,r,active,policy,jobs,compilePlan,changes,rechecked,previous:null,newTurn:false,linkedId:r.id})
  }
- const layout=policy.group?groupLayout(ctx.request,jobs.length,active.limit):undefined
+ const layout=policy.group?groupLayout(policy.group,jobs.length,active.limit):undefined
  if(layout&&jobs.length>limit)fail('GROUP_CAPACITY','一次派发的任务超过当前并发上限','保留原分组，按实际可用额度核对并发，不自动改为串行或切换账号')
  if(!Number.isInteger(limit)||limit<1||prior.length+jobs.length>policy.total||batch>policy.batches)
     fail('FANOUT','超出本轮任务总数或批次数限制','保持原范围并汇报已完成工作')
@@ -153,10 +140,10 @@ export function progressView(r,s){
    if(noProgress)action='hold'
  }
  const guidance=noProgress==='NO_COMMITS'?
-   '上一批没有产生任何新提交，已停止自动接续。请人工核对上一批交付与审计结果，不要直接继续派发；确认仍需推进后再手动要求继续。':
+   '上一批没有产生任何新提交，已停止自动接续。可从交接正文和审计记录定位原因。':
    noProgress==='SAME_EVIDENCE'?
-   '上一批的补丁证据与上一轮完全相同，没有产生新的改动，已停止自动接续。请人工核对上一批交付与审计结果，不要直接继续派发；确认仍需推进后再手动要求继续。':
-   action==='nextBatch'?'上一批已验收合并。沿用本轮开发授权，直接调用 pirten_develop(nextBatch=true)，不重新生成任务。':
+   '上一批的补丁证据与上一轮完全相同，没有产生新的改动，已停止自动接续。可从交接正文和审计记录定位原因。':
+   action==='nextBatch'?'上一批已验收合并。pirten_develop(nextBatch=true) 可接续剩余清单。':
    action==='hold'?'先核对本批执行、交接、预算和合并状态。未满足条件不能启动后续任务。':
    action==='done'?'本轮清单已经处理完毕，汇报全部批次。':'如本轮授权还有明确的独立工作，仅预检剩余文件并接续。完成即汇报。'
  return {...p,merged:p.previous+(r.partial?.count??(r.published?p.size:0)),action,...(noProgress?{noProgress}:{}),guidance}
