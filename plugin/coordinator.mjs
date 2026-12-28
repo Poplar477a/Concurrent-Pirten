@@ -20,6 +20,7 @@ import {dispatchInquiry,stagedPlugin} from './parallel-intent.mjs'
 import {requestIntent,stageDecision} from './intent.mjs'
 import {launchSource,readSync,showSync} from './source-job.mjs'
 import {fault,fail,redact} from './safety.mjs'
+import {readZone,readZoneReference,readOutcome,readFinal,validateStoredPlan} from './state.mjs'
 import {policy} from './limits.mjs'
 import {operatorPause,cooldown,removeVerified} from './lifecycle.mjs'
 import {finishPending} from './unstarted.mjs'
@@ -129,7 +130,7 @@ async function summary(r){
  return result
 }
 async function verifiedPlan(r,id=r.id){
- const info=await loadPlan(id)
+ const info=validateStoredPlan(await loadPlan(id))
  if(digest(info.w,info.head,info.scope)!==id||info.head!==r.head||info.w.project!==r.project||!!info.scope.test!==!!r.test)fail('AUDIT_MISMATCH','任务归属不一致')
  return info
 }
@@ -137,7 +138,7 @@ async function verifiedPlan(r,id=r.id){
 export async function checkWriters(dir,r,files,lookup=verifiedPlan,root=state){
  for(const name of fs.readdirSync(dir)){
    if(!/^[a-f0-9]{64}\.json$/.test(name)||name===r.session+'.json')continue
-   const other=read(join(dir,name))
+   const other=readZoneReference(join(dir,name),{workspace:r.workspace})
    if(other.workspace!==r.workspace||other.session+'.json'!==name||other.review||other.test||other.recycled||other.published||!other.id)continue
    for(const id of [other.id,...extras(other).map(x=>x.id)]){
      if(!/^[0-9a-f]{64}$/.test(id)||!fs.existsSync(join(root,id))||fs.existsSync(join(root,id,'outcome.json')))continue
@@ -243,7 +244,7 @@ async function open(ctx,dir,file){
  const r={workspace,session,project:'zone-'+session.slice(0,28)}
  const base=join(dir,'baseline.json')
  for(const name of fs.readdirSync(dir).filter(x=>/^[a-f0-9]{64}\.json$/.test(x))){
-  const f=join(dir,name),old=read(f)
+  const f=join(dir,name),old=readZone(f,undefined,{legacyHeadless:true})
   if(old.workspace===workspace&&old.id&&registered(old.id)&&fs.existsSync(join(state,old.id,'outcome.json')))await publish(old,dir,f)
  }
  let src=fs.existsSync(base)?read(base):null
@@ -304,7 +305,7 @@ export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone
  if(!/^[a-f0-9]{40}$/.test(sync.head)||sync.bound!==hash('sync:'+session+':'+sync.head))fail('SOURCE_OWNER','取源副本归属不一致')
  const sid=sync.bound,child=join(dir,sid+'.json')
  if(ctx.maintenance&&!fs.existsSync(child))fail('TARGET_NOT_FOUND','指定对话尚无隔离任务')
- const zoneRecord=fs.existsSync(child)?read(child):{workspace,session:sid,project:'zone-'+sid.slice(0,28),head:sync.head,blank:false,maa:!sync.urls,urls:sync.urls}
+ const zoneRecord=fs.existsSync(child)?readZone(child,{workspace,session:sid,project:'zone-'+sid.slice(0,28)},{legacyHeadless:true}):{workspace,session:sid,project:'zone-'+sid.slice(0,28),head:sync.head,blank:false,maa:!sync.urls,urls:sync.urls}
  if(zoneRecord.head!==sync.head||zoneRecord.workspace!==workspace||zoneRecord.session!==sid)fail('SOURCE_OWNER','隔离基线不匹配')
  if(sync.urls&&!ctx.maintenance&&saved?.head===sync.head){
    // Only advance an untouched public snapshot. Never replace an audited development tip.
@@ -339,7 +340,7 @@ async function latest(r,dir){
  const tip=read(file)
  if(tip.head===head)return current
  const records=fs.readdirSync(dir).filter(f=>/^[0-9a-f]{64}\.json$/.test(f))
-   .map(f=>{const m=read(join(dir,f));return f===m.session+'.json'?m:null})
+   .map(f=>{const m=readZone(join(dir,f),{workspace:r.workspace},{legacyHeadless:true});return f===m.session+'.json'?m:null})
  const chain=publicationChain(r,tip,records)
  for(const m of chain){
    const s=await summary(m)
@@ -554,7 +555,7 @@ async function followUp(ctx,dir,file,r){
  if(stagedPilot)await prepare()
  // A failed preflight, toolchain or cooldown must not hide the last successful batch.
  const result=await handle({...ctx,session:record.session,[newRecord]:{record,prepare:stagedPilot?null:prepare}},dir,child)
- if(fs.existsSync(child)&&read(child).id){
+ if(fs.existsSync(child)&&readZone(child,{workspace:r.workspace,session:record.session,project:record.project}).id){
    r.successor={turn:ctx.turn,session:record.session,baseline:from.head}
    save(file,r)
  }
@@ -563,7 +564,7 @@ async function followUp(ctx,dir,file,r){
 async function handle(ctx,dir,file){
  const {action,workspace,session,request,turn}=ctx
  let args=ctx.args||{}
- let r=ctx[newRecord]?.record??(fs.existsSync(file)?read(file):null)
+ let r=ctx[newRecord]?.record??(fs.existsSync(file)?readZone(file,{workspace,session,project:'zone-'+session.slice(0,28)},{legacyHeadless:true}):null)
  if(r&&(r.workspace!==workspace||r.session!==session||r.project!=='zone-'+session.slice(0,28)))fail('BINDING_MISMATCH','工作区归属不一致')
  if(['check','review','develop'].includes(action)&&/(?:command[ -]?code|不(?:要|用|走|允许|调用|使用)?\s*pirten)/i.test(request))fail('PROVIDER_CONFLICT','隔离任务只允许 Pirten，不跨平台派发')
  if(r?.testSession){
@@ -582,7 +583,9 @@ async function handle(ctx,dir,file){
    const baseline=r.successor.baseline
    const sid=hash('next:'+session+':'+parent+':'+r.successor.turn+(baseline?':'+baseline:''))
    const sub=join(dir,sid+'.json')
-   if(sid!==r.successor.session||!fs.existsSync(sub)||read(sub).previousJob!==parent||baseline&&read(sub).head!==baseline)fail('BINDING_MISMATCH','后续工作无法确认归属')
+   if(sid!==r.successor.session||!fs.existsSync(sub))fail('BINDING_MISMATCH','后续工作无法确认归属')
+   const child=readZone(sub,{workspace,session:sid,project:'zone-'+sid.slice(0,28)})
+   if(child.previousJob!==parent||baseline&&child.head!==baseline)fail('BINDING_MISMATCH','后续工作无法确认归属')
    return handle({...ctx,session:sid},dir,sub)
  }
  if(action==='recover')return recoveryFlow(ctx,r,dir,file,args.mode??'inspect')
@@ -763,7 +766,7 @@ async function handle(ctx,dir,file){
     const batch=batchFor(r,m.slot)
     const path=join(state,batch,m.slot+'.final')
     await removeVerified(read(join(state,batch,m.slot+'.prepared')).cid,batch,m.slot)
-    const record=read(path);record.metrics.released=true;save(path,record)
+    const record=readFinal(path,m.slot);record.metrics.released=true;save(path,record)
    }
    r.recycled=await zone('recycle',r);save(file,r)
    return {status:'recycled',retained:'审计和恢复副本'}
@@ -849,7 +852,7 @@ export async function externalRecovery(prefix,approval){
    for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))){
      const path=join(dir,name)
      if(!fs.lstatSync(path).isFile())continue
-     const r=read(path)
+     const r=readZone(path,{workspace,session:name.slice(0,64),project:'zone-'+name.slice(0,28)},{legacyHeadless:true})
      if(r.id===id&&r.workspace===workspace&&name===r.session+'.json')matches.push(r)
    }
  }
@@ -862,7 +865,7 @@ export async function externalRecovery(prefix,approval){
 // first repair. Automatic recovery still refuses all repair chains.
 async function manualProof(r,dir,plan,s){
  const check=ok=>{if(!ok)fail('RECOVERY_SCOPE','二次中断的接手凭证或未启动记录不一致')}
- const parents=fs.readdirSync(dir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n)).map(n=>read(join(dir,n))).filter(t=>t.id===r.repairOf)
+ const parents=fs.readdirSync(dir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n)).map(n=>readZone(join(dir,n),{workspace:r.workspace},{legacyHeadless:true})).filter(t=>t.id===r.repairOf)
  check(parents.length===1)
  const parent=parents[0],link=parent.successor
  check(!parent.repairOf&&parent.workspace===r.workspace&&parent.published&&parent.next.head===r.head&&
@@ -876,7 +879,7 @@ async function manualProof(r,dir,plan,s){
    }))
  const root=plan.w.tasks[0].owned_files[0].split('/')[0]
  check(/^[a-zA-Z0-9_][\w-]*$/.test(root))
- const path=join(state,r.id),out=read(join(path,'outcome.json'))
+ const path=join(state,r.id),out=readOutcome(join(path,'outcome.json'))
  const unstarted=s.jobs.filter(m=>m.notStarted).map(m=>m.slot)
  check(out.status==='needs_review'&&out.pause?.reason==='audit_review'&&out.results.length===s.jobs.length-unstarted.length&&
    out.started?.executing===out.results.length&&out.started.prepared===out.results.length&&
@@ -891,7 +894,7 @@ async function manualProof(r,dir,plan,s){
  return manual
 }
 async function inspectSealed(ctx,dir,file){
- const {id,approval}=ctx[external],r=read(file)
+ const {id,approval}=ctx[external],r=readZone(file,{workspace:ctx.workspace,session:ctx.session,project:'zone-'+ctx.session.slice(0,28)},{legacyHeadless:true})
  if(r.id!==id||r.session!==ctx.session||r.workspace!==ctx.workspace||r.project!=='zone-'+ctx.session.slice(0,28)||
     r.dispatchedTurn!==ctx.turn||r.recycled)fail('BINDING_MISMATCH','原批次已变化')
  const plan=await verifiedPlan(r),s=await summary(r)
@@ -904,7 +907,7 @@ async function inspectSealed(ctx,dir,file){
    if(approval)fail('ALREADY_ASSIGNED','原任务已有接手批次，不再派发')
    const {session,baseline,turn}=r.successor
    if(!/^[a-f0-9]{64}$/.test(session)||session!==hash('next:'+r.session+':'+id+':'+turn+(baseline?':'+baseline:'')))fail('BINDING_MISMATCH','无法验证接手记录')
-   const child=read(join(dir,session+'.json'))
+   const child=readZone(join(dir,session+'.json'),{workspace:r.workspace,session,project:'zone-'+session.slice(0,28)})
    if(child.session!==session||child.workspace!==r.workspace||child.previousJob!==id||baseline&&baseline!==child.head||
       !/^[a-f0-9]{64}$/.test(child.id))fail('BINDING_MISMATCH','接手工作区不符')
    const next=await verifiedPlan(child)
@@ -918,7 +921,7 @@ async function inspectSealed(ctx,dir,file){
        if(!item||!before||!after||item.takenBy||!before.owned_files.every(f=>after.owned_files.includes(f)))
          fail('RECOVERY_SCOPE','接手清单与原文件范围不符')
        const path=join(state,child.id,after.slot+'.final')
-       const m=fs.existsSync(path)?read(path).metrics:null
+       const m=fs.existsSync(path)?readFinal(path,after.slot).metrics:null
        item.takenBy=after.slot
        item.takeoverAudit=m?.notStarted?'notStarted':m?.gitAudit||'pending'
      }
