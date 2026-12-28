@@ -1,0 +1,11 @@
+- insert:
+    - id: mcp-pirten
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: pirten
+        transport: stdio
+        command: 'C:\Program Files\nodejs\node.exe'
+        args:
+          - 'F:\Test\dsh-pirten\server.mjs'
+          - '--dashboard'
+        failOnStartupError: false

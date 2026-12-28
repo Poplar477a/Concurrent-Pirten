@@ -1,0 +1,16 @@
+{
+  "project": "pirten-telemetry",
+  "parallel": 1,
+  "tasks": [
+    {
+      "slot": "budget",
+      "estimated_turns": 34,
+      "owned_files": [
+        "session_metrics.py",
+        "tests/test_session_metrics.py"
+      ],
+      "task": "为 DeepSeek Harness 的 Pirten 托管插件开发可独立复用的 Python 标准库会话遥测模块。阅读 probe.py 的 usage 接口和返回值，不要改原文件。新建 session_metrics.py 实现兼容的 usage(path)，逐行流式处理正在追加的 Codex JSONL，容忍无效 UTF8、截断、非对象、空 payload、负值、错误类型和缺失统计。正确区分每次输入峰值和累计输入，不能把累计计费量当上下文。按 token_usage_record 原始条数与 check_calls.py 对齐，区分普通用户输入与系统注入，记录真实工具调用和工具结果数、异常记录数量、测试证据是否有待复核，禁止回显正文或可识别信息。调用达到60或输入峰值160000时 wrap，达到68或180000时 handoff，缺数据不得伪造正常状态。增加低于18次的复核标识，不能用该字段推断通过。仅用本项目内合成夹具，不访问任何实际会话目录、外部数据或服务。",
+      "acceptance": "在 tests/test_session_metrics.py 编写可离线运行的 unittest 测试覆盖所有边界和畸形输入、敏感正文不出现在输出、流式读取与追加场景，再执行 python3 -m unittest discover -s tests -v，核验兼容性后仅提交两个独占文件。"
+    }
+  ]
+}

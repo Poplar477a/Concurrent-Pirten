@@ -1,0 +1,30 @@
+    - id: preset-pirten-review
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: pirten-review
+        name: Pirten 协作
+        description: DSH 负责取源与派发。普通问题自动复核，明确开发时协作实现并核对 Git 归档。
+        order: 5
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              complete: true
+              includeRuntimeContext: false
+              prefix: __PIRTEN_RULES__
+          - id: optional-working-directory-context
+            name: '@deepseek-ai/dsh-working-directory-context'
+            config:
+              required: false
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow: [mcp__pirten__workspace, mcp__pirten__assess, mcp__pirten__auto_review, mcp__pirten__review_result, mcp__pirten__status, mcp__pirten__history, mcp__pirten__plan, mcp__pirten__launch, mcp__pirten__workspace_fork, mcp__pirten__workspace_create, mcp__pirten__source_sync]
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
