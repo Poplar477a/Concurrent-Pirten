@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {seriesPolicy,continuedRequest,requireSettled,makeBatch,progressView} from './continuity.mjs'
+import {seriesPolicy,continuedRequest,requireSettled,makeBatch,progressView,batchEvidence} from './continuity.mjs'
 import {publicationChain,touches} from './baseline.mjs'
 import {planTasks} from './coordinator.mjs'
 import {checkedTasks} from './native.mjs'
@@ -94,6 +94,61 @@ test('handoff author, assessment, Git and budget stay separate',()=>{
    assert.throws(()=>requireSettled(r,bad,head))
    assert.equal(progressView(r,bad).action,'hold')
  }
+})
+test('batch evidence requires complete patch digests and changes with any slot',()=>{
+ const jobs=[{slot:'task2',patchSha256:'b'.repeat(64)},{slot:'task1',patchSha256:'a'.repeat(64)}]
+ const evidence=batchEvidence(jobs)
+ assert.match(evidence,/^[0-9a-f]{64}$/)
+ assert.equal(evidence,batchEvidence([...jobs].reverse()))
+ assert.notEqual(evidence,batchEvidence([jobs[0],{...jobs[1],patchSha256:'c'.repeat(64)}]))
+ for(const bad of [null,[],[{slot:'task1'}],[{slot:'task1',patchSha256:'A'.repeat(64)}],
+   [{slot:'task1',patchSha256:'a'.repeat(63)}],[jobs[0],{...jobs[1],patchSha256:null}]])
+   assert.equal(batchEvidence(bad),null)
+})
+test('automatic continuation stops when the latest batch makes no progress',()=>{
+ const head='1'.repeat(40)
+ const ok={exit:0,sealed:true,archived:true,gitAudit:'verified',rulesVerified:true,lengthState:'ready',
+   completion:{source:'worker',state:'complete'}}
+ const view=(progress={},job={})=>progressView(
+   {published:true,id:'batch',head:'0'.repeat(40),next:{head},progress:{size:1,previous:0,remaining:2,...progress}},
+   {status:'finished',jobs:[{...ok,...job}]})
+ assert.equal(view().action,'nextBatch')
+ assert.equal(view().noProgress,undefined)
+ const evidence=batchEvidence([{slot:'task1',patchSha256:'a'.repeat(64)}])
+ assert.equal(view({evidenceBefore:evidence},{slot:'task1',patchSha256:'b'.repeat(64)}).action,'nextBatch')
+ for(const [progress,job,marker] of [
+   [{evidenceBefore:evidence},{slot:'task1',patchSha256:'a'.repeat(64)},'SAME_EVIDENCE'],
+   [{},{commitCount:0},'NO_COMMITS'],
+   [{},{commitCount:0,changed:1},'NO_COMMITS'],
+   [{},{changed:0},'NO_COMMITS'],
+   [{evidenceBefore:evidence},{slot:'task1',commitCount:0,changed:0,patchSha256:'b'.repeat(64)},'NO_COMMITS']
+ ]){
+   const p=view(progress,job)
+   assert.equal(p.action,'hold',JSON.stringify(p))
+   assert.equal(p.noProgress,marker,JSON.stringify(p))
+   assert.match(p.guidance,/已停止自动接续/)
+   assert.match(p.guidance,/核对/)
+   assert.doesNotMatch(p.guidance,/已完成|全部完成/)
+ }
+ assert.equal(view({evidenceBefore:evidence},{slot:'task1',patchSha256:'b'.repeat(64),commitCount:2,changed:2}).action,'nextBatch')
+ assert.equal(view({},{commitCount:1}).action,'nextBatch')
+ assert.equal(view({},{changed:1}).action,'nextBatch')
+ const two=progressView(
+   {published:true,id:'batch',head:'0'.repeat(40),next:{head},progress:{size:2,previous:0,remaining:2}},
+   {status:'finished',jobs:[{...ok,commitCount:0,changed:1},{...ok,slot:'task2',commitCount:1,changed:1}]})
+ assert.equal(two.action,'nextBatch')
+ assert.equal(two.noProgress,undefined)
+ const legacy=progressView(
+   {published:true,id:'batch',head:'0'.repeat(40),next:{head},progress:{size:1,previous:0,remaining:2,evidenceBefore:'a'.repeat(64)}},
+   {status:'finished',jobs:[ok]})
+ assert.equal(legacy.action,'nextBatch')
+ assert.equal(legacy.noProgress,undefined)
+})
+test('makeBatch records previous batch evidence only when supplied',()=>{
+ const evidence=batchEvidence([{slot:'task1',patchSha256:'a'.repeat(64)}])
+ assert.equal(plan([job(1)],{previousEvidence:evidence}).progress.evidenceBefore,evidence)
+ assert.equal('evidenceBefore' in plan([job(1)]).progress,false)
+ assert.equal('evidenceBefore' in plan([job(1)],{previousEvidence:'bad'}).progress,false)
 })
 test('verified completed warnings allow new work, incomplete evidence still holds the queue',()=>{
  const r={id:'id',published:true,next:{head:'b'},head:'a'}

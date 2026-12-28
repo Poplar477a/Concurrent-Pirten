@@ -4,7 +4,7 @@ import {selection,checkRecoveryRequest,describeRecovery,shortOriginal} from './r
 import {rustAcceptance} from './rust-acceptance.mjs'
 import {publicationChain,compareChain,touches,stale,replan} from './baseline.mjs'
 import {requireTransport,transportState} from './transport.mjs'
-import {seriesPolicy,requireSettled,continuedRequest,makeBatch,progressView} from './continuity.mjs'
+import {seriesPolicy,requireSettled,continuedRequest,makeBatch,progressView,batchEvidence} from './continuity.mjs'
 import {offlineEvidence} from './verification.mjs'
 import {assessmentPlan,needsAssessment,completionCounts,reviewRows,handoffPage} from './handoff.mjs'
 import {dispatchWidth,capacity,groupLayout,reviews,preflight,evidence,diagnosis,planNext,overview,snapshotView} from './mediation.mjs'
@@ -467,7 +467,7 @@ async function developmentStep(ctx,r,dir){
    args.tasks?.length&&args.tasks.every(t=>t.files.every(f=>touches(base.changes,[f])))
  const repeated=r.id&&turn>r.dispatchedTurn&&r.requestHash===hash(request.trim())
  const same=r.id&&!refreshed&&(r.dispatchedTurn>=turn||repeated)
- let previous
+ let previous,previousEvidence
  if(args.nextBatch&&!r.id)fail('NO_REMAINING','没有已登记的后续批次')
  const groupChange=grant?.group&&r.progress&&!r.progress.fixed&&turn>r.dispatchedTurn&&
    (/(?:剩余|余下|继续推进|原计划|原清单)/.test(request)||/^(?:我期望的是|我希望的是|请)?(?:一次性)?(?:以|按)?[，,。！! ]*$/.test(grant.group.rest))
@@ -476,6 +476,7 @@ async function developmentStep(ctx,r,dir){
    const s=await summary(r)
    requireSettled(r,s,ctx[verifiedBase].origin)
    previous=await verifiedPlan(r)
+   previousEvidence=batchEvidence(s.jobs)
    if(s.jobs.length!==previous.w.tasks.length)fail('AUDIT_MISMATCH','上批审计项数不完整')
  }
  const pinnedLayout=!!(groupChange&&previous?.scope?.sequence&&!args.nextBatch&&
@@ -485,7 +486,7 @@ async function developmentStep(ctx,r,dir){
    try{authorize('develop',request,turn,r,1)}
    catch(e){if(ctx.action==='plan')return;throw e}
  }
- const step=makeBatch({ctx,r,active:policy(),previous,policy:grant,jobs:args.tasks,compilePlan:planTasks,
+ const step=makeBatch({ctx,r,active:policy(),previous,previousEvidence,policy:grant,jobs:args.tasks,compilePlan:planTasks,
     changes:base.changes,rechecked:ctx.action==='plan'||base.rechecked,newTurn:repeated&&!args.nextBatch&&!pinnedLayout})
  // An explicit continuation can only consume the previously approved frozen queue.
  if(args.nextBatch||pinnedLayout)step.resume=true

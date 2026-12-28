@@ -6,6 +6,15 @@ import {cancelledAfter,validateExpansion} from './parallel-intent.mjs'
 import {fail} from './safety.mjs'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
+const isSha=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)
+export function batchEvidence(jobs){
+ if(!Array.isArray(jobs)||!jobs.length||!jobs.every(m=>m&&isSha(m.patchSha256)))return null
+ const rows=jobs.map(m=>[m.slot??null,m.patchSha256]).sort((a,b)=>{
+   const x=a[0]===null?'':String(a[0]),y=b[0]===null?'':String(b[0])
+   return x<y?-1:x>y?1:0
+ })
+ return hash(JSON.stringify(rows))
+}
 const uniqueGoal=t=>hash(t.task.normalize('NFKC').replace(/\s+/g,'').toLowerCase())
 const scopeFor=f=>[f.slice(0,f.lastIndexOf('/')+1),f.split('.').at(-1)].join('|')
 const compact=t=>({task:uniqueGoal(t),owned_files:t.owned_files})
@@ -56,7 +65,7 @@ export function continuedRequest(ctx,r){
 }
 
 // All task text stays in the isolated plan vault. Only progress counts go to the host.
-export function makeBatch({ctx,r,active,previous,policy,jobs,compilePlan,changes=[],rechecked=false,newTurn=false,linkedId=null}){
+export function makeBatch({ctx,r,active,previous,policy,jobs,compilePlan,changes=[],rechecked=false,newTurn=false,linkedId=null,previousEvidence}){
  const queue=previous?.scope?.sequence
  if(previous){
    if(previous.scope.account!==active.account||previous.scope.provider!==active.provider||
@@ -123,7 +132,7 @@ export function makeBatch({ctx,r,active,previous,policy,jobs,compilePlan,changes
  const scopes=queue?.scopes||[...new Set((previous?.w.tasks||proposed).flatMap(t=>t.owned_files.map(scopeFor)))]
  if(schedule.waves.length>policy.batches-batch+1)fail('FANOUT','剩余任务超过可用批次的容量')
  const sequence={ordered:frozen||schedule.dependencies.length>0,policy:layout?{...policy,group:{size:layout.size,groups:layout.groups}}:policy,prior,remaining,batch,fixed,scopes}
- const progress={...(layout?{layout}:{}),batch,previous:prior.length,size:current.length,remaining:remaining.length,
+ const progress={...(isSha(previousEvidence)?{evidenceBefore:previousEvidence}:{}),...(layout?{layout}:{}),batch,previous:prior.length,size:current.length,remaining:remaining.length,
     total:prior.length+jobs.length,limit,fixed,dependencies:schedule.dependencies,currentItems:[...first].map(i=>i+1)}
  return {current,sequence,progress,layout,previousId:previous?r.id:linkedId,account:active.account,provider:active.provider}
 }
@@ -135,9 +144,20 @@ export function progressView(r,s){
    requireSettled(r,s,r.next?.head)
    done=s.jobs.length===p.size
  }catch{/* A blocked handoff must never advertise an actionable next batch. */}
- const action=!done?'hold':p.remaining?'nextBatch':p.fixed?'done':'checkScope'
- return {...p,merged:p.previous+(r.partial?.count??(r.published?p.size:0)),action,
-    guidance:action==='nextBatch'?'上一批已验收合并。沿用本轮开发授权，直接调用 pirten_develop(nextBatch=true)，不重新生成任务。':
-    action==='hold'?'先核对本批执行、交接、预算和合并状态。未满足条件不能启动后续任务。':
-    action==='done'?'本轮清单已经处理完毕，汇报全部批次。':'如本轮授权还有明确的独立工作，仅预检剩余文件并接续。完成即汇报。'}
+ let action=!done?'hold':p.remaining?'nextBatch':p.fixed?'done':'checkScope'
+ let noProgress=null
+ if(action==='nextBatch'){
+   const jobs=Array.isArray(s.jobs)?s.jobs:[]
+   if(jobs.length&&(jobs.every(m=>m?.commitCount===0)||jobs.every(m=>m?.changed===0)))noProgress='NO_COMMITS'
+   else if(isSha(p.evidenceBefore)&&batchEvidence(jobs)===p.evidenceBefore)noProgress='SAME_EVIDENCE'
+   if(noProgress)action='hold'
+ }
+ const guidance=noProgress==='NO_COMMITS'?
+   '上一批没有产生任何新提交，已停止自动接续。请人工核对上一批交付与审计结果，不要直接继续派发；确认仍需推进后再手动要求继续。':
+   noProgress==='SAME_EVIDENCE'?
+   '上一批的补丁证据与上一轮完全相同，没有产生新的改动，已停止自动接续。请人工核对上一批交付与审计结果，不要直接继续派发；确认仍需推进后再手动要求继续。':
+   action==='nextBatch'?'上一批已验收合并。沿用本轮开发授权，直接调用 pirten_develop(nextBatch=true)，不重新生成任务。':
+   action==='hold'?'先核对本批执行、交接、预算和合并状态。未满足条件不能启动后续任务。':
+   action==='done'?'本轮清单已经处理完毕，汇报全部批次。':'如本轮授权还有明确的独立工作，仅预检剩余文件并接续。完成即汇报。'
+ return {...p,merged:p.previous+(r.partial?.count??(r.published?p.size:0)),action,...(noProgress?{noProgress}:{}),guidance}
 }
