@@ -239,6 +239,24 @@ def doctor(cfg):
     return {"mode":cfg["mode"],"limit":cfg["limit"],"credentialPresent":bool(os.getenv("PIRTEN_API_KEY") or
         (os.name=="nt" and (HOME/"free.dpapi").is_file())),"cli":True}
 
+def stream_state():
+    file=HOME/"transport.json"
+    return read(file) if file.exists() else {"paused":False,"events":[]}
+
+def record_stream(batch,slot,reason,now):
+    # All CLI dispatches share active.lock. Concurrent slots also hold the batch mutex here.
+    file=HOME/"transport-policy.json"
+    policy=read(file) if file.exists() else {}
+    threshold=policy.get("threshold",3)
+    window=policy.get("windowSeconds",60)
+    check(type(threshold)==int and 2<=threshold<=32 and type(window)==int and 5<=window<=3600,"TRANSPORT_POLICY_INVALID")
+    state=stream_state()
+    key=batch+"/"+slot
+    events=[e for e in state["events"] if e["at"]>=now-window]
+    if not any(e["slot"]==key for e in events):events.append(dict(slot=key,at=now,reason=reason))
+    write(HOME/"transport.json",dict(paused=state["paused"] or len(events)>=threshold,
+          events=events,threshold=threshold,windowSeconds=window))
+
 def run(repo,state,cfg,plan,smoke,parent=None):
     layout=schedule(plan,cfg["limit"])
     n=layout["parallel"]
@@ -254,6 +272,7 @@ def run(repo,state,cfg,plan,smoke,parent=None):
     data=snapshot(repo,base)
     check(len(data)*n<=768*1024*1024,"REDUCE_PARALLEL")
     if not smoke:
+        check(not stream_state()["paused"],"TRANSPORT_HOLD")
         environment(False)
         check(not (HOME/"rate-limit.json").exists(),"RATE_LIMIT_PAUSED")
     batch=state/(("smoke-" if smoke else "run-")+uuid.uuid4().hex)
@@ -284,8 +303,16 @@ def run(repo,state,cfg,plan,smoke,parent=None):
             return
         update(i,state="running")
         try:
-            result=execute(payload(data,job,slot,cfg["mode"],smoke),cfg,smoke,
+            package=payload(data,job,slot,cfg["mode"],smoke)
+            if stop.is_set():
+                update(i,state="held")
+                return
+            result=execute(package,cfg,smoke,
                            lambda m:update(i,budget=m,calls=m["calls"],peak=m["peak"]))
+            if result.get("error"):stop.set()
+            if not smoke and result.get("error") in ("STREAM_DECODE","STREAM_SEND","STREAM_DISCONNECTED"):
+                with mutex:record_stream(batch.name,slot,result["error"],int(time.time()))
+                update(i,streamFailure=result["error"],replayAllowed=False)
             if result.get("budget"):
                 meter=safe_meter(result["budget"])
                 update(i,budget=meter)
@@ -426,7 +453,7 @@ def main():
     p.add_argument("--batch")
     p.add_argument("--receipt")
     p.add_argument("--image")
-    p.add_argument("action",choices=["source","init","limit","credential","doctor","plan","run","status","recover","handoff","apply","next","smoke","resume-quota"])
+    p.add_argument("action",choices=["source","init","limit","credential","doctor","plan","run","status","recover","handoff","apply","next","smoke","resume-transport","resume-quota"])
     p.add_argument("value",nargs="?")
     p.add_argument("extra",nargs="*")
     args=p.parse_args()
@@ -458,13 +485,22 @@ def main():
             cfg["limit"]=read(cfgfile)["limit"]
         with lockfile(HOME/"active.lock"):write(cfgfile,cfg)
         return {"mode":args.value,"profile":str(cfgfile)}
-    if args.action in ("status","handoff"):return records(repo,state,args)
+    if args.action in ("status","handoff"):
+        report=records(repo,state,args)
+        if stream_state()["paused"]:return {**report,"transportHold":True}
+        return report
     if args.action in ("apply","recover"):
         with lockfile(HOME/"active.lock"):return records(repo,state,args)
     check(cfgfile.is_file(),"INITIALIZE_MODE_FIRST")
     cfg=read(cfgfile)
     check(cfg["mode"] in ("docker","local") and type(cfg["limit"])==int and 1<=cfg["limit"]<=32,"BAD_PROFILE")
-    if args.action=="doctor":return {**doctor(cfg),"paused":(HOME/"rate-limit.json").exists(),"profile":str(cfgfile)}
+    if args.action=="resume-transport":
+        check(args.value=="confirmed","CHECK_TRANSPORT_FIRST")
+        with lockfile(HOME/"active.lock"):
+            check(stream_state()["paused"],"NO_TRANSPORT_HOLD")
+            write(HOME/"transport.json",{"paused":False,"events":[]})
+        return {"transportHold":False,"dispatched":False}
+    if args.action=="doctor":return {**doctor(cfg),"transportHold":stream_state()["paused"],"paused":(HOME/"rate-limit.json").exists(),"profile":str(cfgfile)}
     if args.action=="limit":
         check(args.value and args.value.isdecimal() and 1<=int(args.value)<=32,"INVALID_LIMIT")
         with lockfile(HOME/"active.lock"):

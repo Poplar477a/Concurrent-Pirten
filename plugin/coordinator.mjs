@@ -3,6 +3,7 @@ import {draftProof} from './draft.mjs'
 import {selection,checkRecoveryRequest,describeRecovery} from './recovery.mjs'
 import {rustAcceptance} from './rust-acceptance.mjs'
 import {publicationChain,compareChain,touches,stale,replan} from './baseline.mjs'
+import {requireTransport,transportState} from './transport.mjs'
 import {seriesPolicy,requireSettled,continuedRequest,makeBatch,progressView} from './continuity.mjs'
 import {offlineEvidence} from './verification.mjs'
 import {assessmentPlan,needsAssessment,completionCounts,reviewRows,handoffPage} from './handoff.mjs'
@@ -118,6 +119,8 @@ async function summary(r){
  const verification=offlineEvidence(state,r,jobs,batchFor)
  if(verification&&assessment.next==='report')assessment.guidance+=' 已有此版本离线复测数据，使用 verification 直接回答产物与测试问题，无需逐文件重复搜索。'
  const result={status:s.status,...(r.layout?{layout:r.layout}:{}),completion,assessment,verification,completionBasis:'执行状态与长度仅用于调度。按交接正文逐项判定交付。unknown 为缺少有效正文，不能据此认定完成。',length,counts:countJobs(jobs),jobs,peaks:s.peaks,pause:s.pause,error:s.error,telemetry:s.telemetry}
+ const protection=transportState(state,policy())
+ if(protection.paused)result.transportHold=protection
  const recovery=describeRecovery(r,result)
  if(recovery)result.recovery=recovery
  if(length.short)result.shortCallNotice='存在未满 18 次的会话。保留真实交付和中断草稿，暂停扩容，主智能体核验交接，不以调用数替代验收。'
@@ -223,6 +226,7 @@ async function staged(ctx,r,dir){
      const scope=bindAccount({native:true,...(owner.kit?{kit:owner.kit}:{}),test:!!owner.test,mode:'implement',
        maxTasks:w.tasks.length,phase:{...phase,workspace:owner.workspace,session:owner.session},fingerprint:hash(ctx.workspace+ctx.session+ctx.turn+ctx.request)})
      if(active.account!==scope.account||scope.provider!==active.provider)fail('ACCOUNT_CHANGED','账号已经变更')
+     requireTransport(state,scope)
      const wait=cooldown(state,scope.account)
      if(wait)throw Object.assign(Error('账号限流等待中'),{status:429,retryAfter:Math.ceil(wait/1000)})
      const id=digest(w,owner.head,scope)
@@ -407,6 +411,7 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  authorize('develop',authority.request,ctx.turn,r,tasks.length)
  checkRecoveryRequest(authority,r,selected,active,plan,current())
  if(mode!=='merge')await checkWriters(dir,r,files)
+ if(mode==='resume')requireTransport(state,active)
  const wait=cooldown(state,active.account)
  if(wait)throw Object.assign(Error('账号限流保护中'),{status:429,retryAfter:Math.ceil(wait/1000)})
  const preview=preflight(r,{tasks},ctx.request,active.limit,planTasks)
@@ -478,6 +483,10 @@ async function developmentStep(ctx,r,dir){
 function withProgress(s,r,ctx){
  if(!r.progress)return s
  const p=progressView(r,s)
+ if(s.transportHold?.paused&&['nextBatch','checkScope'].includes(p.action)){
+   p.action='hold'
+   p.guidance='集中断流保护中，保留队列并核对已验收成果。禁止重放请求。'
+ }
  if(['nextBatch','checkScope'].includes(p.action)){
    try{
      continuedRequest({...ctx,args:{nextBatch:true}},r)
@@ -794,6 +803,7 @@ async function handle(ctx,dir,file){
  const scope=bindAccount({native:true,...(step?.repairOf?{repairOf:step.repairOf,repairedItems:step.repairedItems,drafts:step.drafts}:{}),...(layout?{layout}:{}),...(step?{sequence:step.sequence}:{}),...(r.kit?{kit:r.kit}:{}),...(parents?{parents,previous:r.id}:{}),test:!!r.test,mode:review?'review':'implement',maxTasks:jobs.length,fingerprint:hash(JSON.stringify([workspace,session,turn,request,r.head]))})
  if(step&&(scope.account!==step.account||scope.provider!==step.provider||policy().limit<jobs.length))
     fail('POLICY_CHANGED','派发策略已变更，未启动新任务','重新核对当前账号和上限')
+ requireTransport(state,scope)
  const wait=cooldown(state,scope.account)
  if(wait)throw Object.assign(Error('当前账号处于限流等待期'),{status:429,retryAfter:Math.ceil(wait/1000)})
  if(ctx[newRecord]?.prepare)await ctx[newRecord].prepare()

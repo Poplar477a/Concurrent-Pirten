@@ -211,6 +211,27 @@ class Test(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"FILE_OVERLAP"):
                 p.schedule(dict(tasks=[tasks[0],dict(tasks[1],files=files)]),32)
         with self.assertRaisesRegex(ValueError,"TASK_DUPLICATE"):p.schedule(dict(tasks=[tasks[0]]*2),32)
+    def test_transport(self):
+        import worker
+        for text,code in [(b"status code 524","HTTP_524"),(b"status 429","RATE_LIMIT"),
+                (b"status 403","AUTH_DENIED"),(b"decoding response body","STREAM_DECODE"),
+                (b"error sending request","STREAM_SEND"),(b"stream disconnected before completion","STREAM_DISCONNECTED")]:
+            self.assertEqual(worker.failure(b"ERROR: "+text),code)
+        self.assertIsNone(worker.failure(b"tool returned 429"))
+        now=int(p.time.time())
+        for n in [1,1,2]:p.record_stream("batch"+str(n),"task1","STREAM_SEND",now)
+        self.assertFalse(p.stream_state()["paused"])
+        self.result.update(error="STREAM_DECODE")
+        jobs=self.dispatch()
+        self.assertEqual(jobs[0]["state"],"blocked")
+        self.assertTrue(jobs[0]["patch"])
+        self.assertEqual(jobs[1]["state"],"held")
+        self.assertTrue(self.call("status")["transportHold"])
+        review=self.call("handoff")
+        with self.assertRaisesRegex(ValueError,"TRANSPORT_HOLD"):
+            self.call("--batch",review["batch"],"run",str(self.repo.parent/"plan.json"))
+        self.assertFalse(self.call("resume-transport","confirmed")["dispatched"])
+        self.assertEqual(self.worker.call_count,1)
     def test_no_fallback(self):
         self.call('init','docker')
         p.doctor.side_effect=ValueError('IMAGE_CHANGED')

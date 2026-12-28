@@ -1,4 +1,4 @@
-# Pirten for Codex 1.3.0
+# Pirten for Codex 1.3.1
 
 面向 Windows 的独立 Codex 插件。Codex 主会话理解需求、拆分任务、排障、审阅交接和回收补丁。执行端使用独立 codex exec，禁用子代理。无需额外编排服务。插件由技能触发，不会全局拦截其他 Codex 会话，也不包含 Web 面板和账户导入功能。目录遵循 [OpenAI 插件打包说明](https://developers.openai.com/plugins/build/plugins)。
 
@@ -137,6 +137,8 @@ handoff 返回 remaining、验收要求和审计证据。主控核实完成后�
 独立执行器每个工作槽使用临时的专属配置。运行时只启用随包提供的 PreToolUse 钩子，要求 CLI 支持 --dangerously-bypass-hook-trust，仅在隔离出的临时 Git 副本中使用。不得将该参数写入日常全局配置。Windows 特殊字符路径可能被拒绝。运行中用 status 看每槽 budget，callsToStop 和 inputToStop 是距离保护停止的估算。工作槽检查点文件 taskN.checkpoint.json 和任务计划一样包含业务内容，应当按源码保护。
 
 ## 5　失败与接续
+
+单机 CLI 使用独立的用户目录 .pirten-codex，Docker 与本机模式共享该目录下的保护状态。默认在 60 秒内 3 个不同工作槽报告解码、发送或连接中断时，阻止后续批次。可通过该目录 transport-policy.json 的 threshold 和 windowSeconds 调节，默认值分别为 3 和 60。status、doctor 与 handoff 报告 transportHold。排查后仅在获得恢复授权时执行 resume-transport confirmed。此操作不重投任务，也不解除限流。CLI 和 DSH 账号配置独立，暂停状态不跨客户端同步。
 
 - 每槽新会话及独立 CODEX_HOME。规则要求 68 次或 180K 输入时交接，监控按本地会话记录估算，不能保证与平台计数一致。低于 18 次标记 short，暂停尚未启动的任务。禁止为凑数重发。没有通过率保证。
 - RATE_LIMIT 暂停后续真实批次。核实平台已恢复后执行 & $Tool --repo $Repo resume-quota confirmed。不会自动重试或换号。

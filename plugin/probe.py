@@ -54,6 +54,22 @@ def apply_budget(row,gov,capture):
                    and gov['peak']>0 and gov['peak']==row.get('peakInput'))
         row['usageHealthy']=bool(complete and gov.get('usageHealthy') is True)
 
+def classify_error(line,row):
+    # Store only normalized categories. Tool output is not transport evidence.
+    text=line.lower().strip()
+    if not text.startswith((b'error:',b'reconnecting',b'warning:')):return
+    status=re.search(rb'(?:\bhttp(?:/[0-9.]+)?|\bstatus(?: code)?|^error:)\s*[:=]?\s*([45]\d\d)\b',text)
+    if status:
+        code=int(status[1])
+        if row.get('providerDenied') in (401,403,429):return
+        row['providerDenied']=code
+        delay=re.search(rb'retry[-_ ]after[ =:]+(\d{1,6})\b',text)
+        if delay:row['retryAfter']=int(delay[1])
+    if text.startswith(b'error:'):
+        if b'decoding response body' in text:row['streamFailure']='DECODE'
+        elif b'error sending request' in text:row['streamFailure']='SEND'
+        elif b'stream disconnected before completion' in text:row['streamFailure']='DISCONNECTED'
+
 def main():
     project,branch,key,base,*slots=sys.argv[1:]
     capture=slots[-1:]==['--handoff']
@@ -110,16 +126,8 @@ def main():
                     if value.isdigit(): row[stamp+"Ms"]=int(value)
             if err.is_file() and not err.is_symlink():
                 with err.open("rb") as log:
-                    log.seek(max(0,err.stat().st_size-16384))
-                    for line in log.read().splitlines():
-                        if line.startswith(b"ERROR:") and b"stream disconnected before completion" in line.lower():
-                            row["streamFailure"]="DECODE" if b"decoding response body" in line.lower() else "DISCONNECTED"
-                        for code in (400,401,403,404,429,500,502,503,504):
-                            if (line.startswith((b"ERROR:",b"Reconnecting",b"WARNING:")) and re.search(rb"(?<!\d)"+str(code).encode()+rb"(?!\d)",line)):
-                                delay=re.search(rb"retry[-_ ]after[ =:]+(\d+)",line,re.I)
-                                if delay: row["retryAfter"]=int(delay[1])
-                                row["providerDenied"]=code
-                                row["providerDetail"]=line.decode("utf8","replace")[:1500]
+                    log.seek(max(0,err.stat().st_size-131072))
+                    for line in log.read().splitlines():classify_error(line,row)
             row["gitVerified"]=False
             if (wt/".git").exists():
                 row["branch"]=git(wt,"branch","--show-current")

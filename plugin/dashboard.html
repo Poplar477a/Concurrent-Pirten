@@ -43,6 +43,7 @@ details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1
 <small>选择 Pirten 官方配置文件（最多 128 KB）。只提取支持的字段，不执行脚本。凭据使用 Windows DPAPI 加密保存在本机。备注仅用中文、字母、数字或空格，请勿填写密钥。导入后需单独切换。</small>
 </div></div>
 <div id="capacity"><div class="line"><span id="pulse">正在连接</span><b id="activeCount">运行 —</b><span id="used">占用 —</span><span id="waiting">等待 —</span></div><div class="line"><label for="limit">全局并发上限</label><select id="limit" disabled></select><button id="apply" disabled>更新上限</button></div><small id="message" role="status">上限对所有对话生效。降档不打断正在执行的任务。</small></div>
+<section id="transport" hidden><div class="split"><h2>新派发已暂停</h2><button id="releaseTransport" type="button">核对后解除暂停</button></div><p id="transportMessage"></p></section>
 <div id="error" role="alert"></div><section id="rollup" hidden><div class="split"><h2>分阶段派发</h2><span class="badge" id="rollState"></span></div><p id="rollSummary"></p><small id="rollTests"></small></section><div class="grid" id="summary"></div>
 <section id="parallelGroups" hidden><div class="split"><h2>并发分组</h2><small id="parallelCount"></small></div><div id="parallelCards"></div></section>
 <section><div class="split"><div class="line"><h2 id="project">槽位详情</h2><span class="badge" id="state">加载中</span></div><small id="meta"></small></div><div id="rows">正在读取隔离区统计…</div></section>

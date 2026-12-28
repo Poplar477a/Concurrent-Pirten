@@ -10,6 +10,7 @@ import {captureNote} from './handoff.mjs'
 import {execute,waitForExit,workerRules,location} from './isolation.mjs'
 
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+import {transportState,recordFailure,acknowledge,requireTransport,classifySlots} from './transport.mjs'
 function planFor(count=32){
   const w={project:'test-project',parallel:count,tasks:Array.from({length:count},(_,n)=>({
     slot:`slot${String(n).padStart(2,'0')}`,estimated_turns:18,
@@ -338,7 +339,7 @@ test('never replay test plans from the previous platform',async()=>{
 const firstPass={calls:17,tools:10,gitVerified:true,gitAudit:'verified',changed:1,uncommitted:false,outside:0,sessions:1,pirtenModelMatched:true,highEffort:true,peakInput:23000,lastInput:17500}
 test('same-session review excludes unusable, finished, limited or ambiguous sessions',()=>{
  assert.equal(shouldReview(firstPass,{exit:0}),true)
- for(const change of [{calls:18},{calls:0},{readError:true},{sessions:2},{providerDenied:429},{streamFailure:'DECODE'},{outside:1},{uncommitted:true},{highEffort:false},{pirtenModelMatched:false},{secondPass:{}},{peakInput:160000},{malformedRecords:1},{lastInput:null}]){
+ for(const change of [{sealed:true},{archived:true},{notStarted:true},{calls:18},{calls:0},{readError:true},{sessions:2},{providerDenied:429},{streamFailure:'DECODE'},{outside:1},{uncommitted:true},{highEffort:false},{pirtenModelMatched:false},{secondPass:{}},{peakInput:160000},{malformedRecords:1},{lastInput:null}]){
    assert.ok(!shouldReview({...firstPass,...change},{exit:0}))
  }
  for(const run of [{exit:1},{exit:0,timedOut:true},{exit:0,error:'blocked'}])assert.ok(!shouldReview(firstPass,run))
@@ -367,6 +368,30 @@ for(const [before,after] of [[17,22],[8,15],[18,18]]){
    assert.equal(m.secondPass?.after,before<18?after:undefined)
  })
 }
+test('short sibling cannot cancel an in-flight acceptance review or launch queued work',async()=>{
+ const p=planFor(3)
+ Object.assign(p.scope,{native:true,channel:'pirten'})
+ p.w.parallel=2
+ p.id=digest(p.w,p.head,p.scope)
+ const counts=new Map()
+ let archived,started
+ const entered=new Promise(resolve=>{started=resolve})
+ const finished=new Promise(resolve=>{archived=resolve})
+ const f=harness(p,{removeVerified:async()=>{},archiveSlot:async()=>archived(),
+   execute:async loc=>{
+     counts.set(loc.slot,(counts.get(loc.slot)||0)+1)
+     if(loc.slot==='slot01'){started();await finished}
+     else await entered
+     return {exit:0}
+   },
+   measure:async(w,id,head,t)=>({...firstPass,commit:'d'.repeat(40),flags:[],calls:t.slot==='slot00'?10+counts.get(t.slot):16+counts.get(t.slot)})
+ })
+ const out=await work(p.id,f.io)
+ assert.equal(out.pause.reason,'length_short')
+ assert.equal(counts.get('slot00'),2)
+ assert.equal(counts.get('slot01'),2)
+ assert.equal(counts.has('slot02'),false)
+})
 test('resume launcher reads its own exit status, not the first pass receipt',async()=>{
  const loc={cid:'a'.repeat(64),slot:'task1',key:'p'+'a'.repeat(15),configDigest:'b'.repeat(64)}
  const out=await execute(loc,'x','original','free',{secondPass:{commit:'d'.repeat(40),calls:17},
@@ -451,4 +476,96 @@ test('eight groups of four all enter the executor before any group is released',
  fs.rmdirSync(fixture.dir)
  fs.unlinkSync(join(fixture.root,'limits.json'))
  fs.rmdirSync(fixture.root)
+})
+
+test('independent stream events persist across batches, release is scoped and stale-safe',()=>{
+ const p=planFor(1),{root}=harness(p),scope=p.scope
+ const record=(id,n,at)=>recordFailure(root,scope,id,'task'+n,'DECODE',at)
+ const other='e'.repeat(64)
+ record(p.id,1,0)
+ record(p.id,2,1000)
+ assert.equal(record(p.id,2,1001).paused,false)
+ assert.equal(record(other,1,60001).paused,false)
+ const active=record(other,2,61000)
+ assert.equal(active.count,3)
+ assert.throws(()=>requireTransport(root,scope),{code:'TRANSPORT_HOLD'})
+ for(const diff of [{account:'developer'},{provider:'ws'}])requireTransport(root,{...scope,...diff})
+ const more=record(other,3,62000)
+ assert.throws(()=>acknowledge(root,scope,active.revision))
+ assert.equal(acknowledge(root,scope,more.revision).paused,false)
+ assert.equal(record(other,3,62001).paused,false)
+ fs.writeFileSync(join(root,'transport-policy.json'),JSON.stringify({threshold:2,windowSeconds:10}))
+ assert.equal(record(other,4,62002).paused,false)
+ assert.equal(record(other,5,62003).paused,true)
+})
+test('concurrent worker processes count each batch and slot only once',async()=>{
+ const p=planFor(1),{root}=harness(p)
+ const script="import {recordFailure} from "+JSON.stringify(new URL('./transport.mjs',import.meta.url).href)+
+   ";recordFailure(process.argv[1],{account:'original',provider:'free'},process.argv[2],'task1','SEND')"
+ await Promise.all(Array.from({length:8},(_,i)=>promisify(execFile)(process.execPath,
+   ['--input-type=module','-e',script,root,String(i%4).repeat(64)])))
+ const state=transportState(root,p.scope)
+ assert.equal(state.paused,true)
+ assert.equal(state.count,4)
+})
+test('new provider hold between preparation and launch freezes untouched work',async()=>{
+ const p=planFor(2)
+ const fixture=harness(p)
+ const prep=fixture.io.prepare
+ fixture.io.prepare=async(...args)=>{
+   for(let n=0;n<3;n++)recordFailure(fixture.root,p.scope,'e'.repeat(64),'task'+n,'SEND')
+   return prep(...args)
+ }
+ const out=await work(p.id,fixture.io)
+ assert.equal(out.pause.reason,'transport_hold')
+ assert.equal(out.started.executing,0)
+ assert.equal(fixture.executions.length,0)
+})
+test('stream failures preserve dirty and committed slots and allow siblings already running to finish',async()=>{
+ const p=planFor(4)
+ Object.assign(p.scope,{native:true,channel:'pirten'})
+ p.id=digest(p.w,p.head,p.scope)
+ const f=harness(p,{removeVerified:async()=>{}})
+ const start=f.io.execute,measure=f.io.measure
+ f.io.execute=async loc=>({...await start(loc),exit:loc.slot==='slot03'?0:1})
+ f.io.measure=async(...args)=>{
+   const n=Number(args[3].slot.slice(-2))
+   return {...await measure(...args),pirtenModelMatched:true,highEffort:true,peakInput:12345,
+    uncommitted:n===0,dirtyCount:n===0?1:0,commitCount:n===0?0:1,streamFailure:['SEND','DECODE','DISCONNECTED'][n]}
+ }
+ const running=work(p.id,f.io)
+ await f.waitForExecutions(4)
+ f.releaseExecutions()
+ const out=await running
+ assert.equal(out.status,'needs_review')
+ assert.equal(transportState(f.root,p.scope).paused,true)
+ for(let n=0;n<4;n++){
+   const cp=JSON.parse(fs.readFileSync(join(f.dir,'slot0'+n+'.checkpoint.json')))
+   assert.equal(cp.archived,n===3)
+   assert.equal(cp.retained,n!==3)
+   assert.equal(cp.replayAllowed,false)
+   assert.equal(cp.commitCount,n===0?0:1)
+   assert.equal(cp.dirtyCount,n===0?1:0)
+ }
+})
+test('provider and hard stop take precedence over matching stream text',async()=>{
+ for(const [status,expected] of [[401,'auth_failed'],[429,'rate_limited'],[524,'upstream_error'],[null,'BUDGET_STOP']]){
+   const p=planFor(1),f=harness(p,{execute:async()=>({exit:1})})
+   const measure=f.io.measure
+   f.io.measure=async(...args)=>({...await measure(...args),providerDenied:status,
+     governor:status?'normal':'stop',streamFailure:'DECODE'})
+   await work(p.id,f.io)
+   const m=JSON.parse(fs.readFileSync(join(f.dir,'slot00.final'))).metrics
+   assert.equal(m.error.code,expected)
+   assert.equal(m.error.retryable,false)
+   assert.equal(m.archived,undefined)
+   assert.equal(transportState(f.root,p.scope).paused,false)
+ }
+})
+test('incident replay only counts sealed Git passes as verified',()=>{
+ const rows=Array.from({length:16},(_,i)=>({sealed:true,archived:i>=12,exit:i<11?1:0,
+   gitAudit:i>=12?'verified':'review',streamFailure:i<6?'DECODE':i<10?'DISCONNECTED':undefined,
+   error:i<10?{code:'STREAM_INTERRUPTED'}:i<12?{code:'AUDIT_REVIEW'}:null}))
+ assert.deepEqual(classifySlots(rows),{stream:10,review:2,verified:4,running:0,other:0,DECODE:6,SEND:0,DISCONNECTED:4})
+ assert.equal(classifySlots([{executorRunning:true},{notStarted:true}]).running,1)
 })

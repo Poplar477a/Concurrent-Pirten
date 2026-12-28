@@ -1,3 +1,4 @@
+import {recordFailure,requireTransport,transportState} from './transport.mjs'
 import {captureNote,completionOf,eligibleLength} from './handoff.mjs'
 import {fault,redact} from './safety.mjs'
 import {cooldown,hold,removeVerified} from './lifecycle.mjs'
@@ -108,6 +109,7 @@ export async function start(w,head,id,scope){
  compile(w)
  check(/^[a-f0-9]{64}$/.test(scope?.fingerprint)&&digest(w,head,scope)===id,'计划与批次不匹配')
  fs.mkdirSync(state,{recursive:true})
+ requireTransport(state,scope)
  const dir=join(state,id),key='p'+id.slice(0,15)
  check(!fs.existsSync(dir),'该批次已登记，请查询状态，禁止重复派发')
  check(!fs.existsSync(lock),'旧版仍有任务，先核对状态')
@@ -123,7 +125,7 @@ export async function start(w,head,id,scope){
    fs.mkdirSync(dir)
    const series=scope.sequence?{batch:scope.sequence.batch,previous:scope.sequence.prior.length,
      remaining:scope.sequence.remaining.length,fixed:scope.sequence.fixed}:undefined
-   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
+   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.1',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
  },state),'账号变更或忙碌，停止派发')
  try{
    const worker=spawn(process.execPath,[join(import.meta.dirname,'worker.mjs'),id],{windowsHide:true,detached:true,stdio:'ignore'})
@@ -162,10 +164,11 @@ async function measure(w,id,head,t,cid,exit,expectedRules){
  return r
 }
 export function annotateStream(metrics,exit,reason){
- if(!exit||!['DECODE','DISCONNECTED'].includes(reason)||metrics.providerDenied)return
+ if(!exit||!['DECODE','DISCONNECTED','SEND'].includes(reason)||metrics.providerDenied||metrics.error?.code==='BUDGET_STOP'||metrics.executionError)return
+ metrics.gitAudit='review'
  metrics.streamFailure=reason
  if(!metrics.flags.includes('stream_interrupted'))metrics.flags.push('stream_interrupted')
- metrics.error=fault({code:'STREAM_INTERRUPTED',exit,message:'模型响应流中断',detail:reason==='DECODE'?'响应体解码失败':'响应未接收完整',retryable:false,next:'保留现场并检查未提交文件，不自动复投'},'transport')
+ metrics.error=fault({code:'STREAM_INTERRUPTED',exit,cause:metrics.error,message:'模型响应流中断',detail:reason==='DECODE'?'响应体解码失败':reason==='SEND'?'发送请求失败，服务端受理状态未知':'响应未接收完整',retryable:false,next:'保留现场并检查未提交文件，不自动复投'},'transport')
 }
 const errorRecord=e=>fault(e,'worker')
 export function budgetIssue(m){
@@ -178,10 +181,12 @@ export function engineeringCheckpoint(id,slot,base,m){
  return {version:1,batch:id,slot,base,revision:m.commit,gitAudit:m.gitAudit,archived:!!m.archived,
   handoffExists:!!m.handoffExists,budget:m.governor,calls:m.calls,peakInput:m.peakInput,lastInput:m.lastInput,
   pendingTools:m.pendingTools,unmatchedTools:m.unmatchedTools,usageHealthy:m.usageHealthy,
+  dirtyCount:m.dirtyCount,commitCount:m.commitCount,outside:m.outside,streamFailure:m.streamFailure,
+  providerStatus:m.providerDenied,retained:!!m.sealed&&!m.released,replayAllowed:false,
   issue:budgetIssue(m)||m.error?.code,requiresReview:true}
 }
 export function shouldReview(m,run){
- return !budgetIssue(m)&&run.exit===0&&!run.error&&!run.timedOut&&m.gitAudit==='verified'&&m.gitVerified&&m.sessions===1&&
+ return !m.sealed&&!m.archived&&!m.notStarted&&!budgetIssue(m)&&run.exit===0&&!run.error&&!run.timedOut&&m.gitAudit==='verified'&&m.gitVerified&&m.sessions===1&&
   m.pirtenModelMatched&&m.highEffort&&!m.error&&!m.streamFailure&&!m.providerDenied&&!m.uncommitted&&
   m.outside===0&&m.changed>0&&m.tools>0&&m.calls>0&&lengthState(m)==='short'&&
   m.peakInput>0&&m.peakInput<160000&&Number.isSafeInteger(m.lastInput)&&m.lastInput>0&&!m.secondPass
@@ -198,7 +203,7 @@ export async function work(id,io={}){
   const peaks={prepared:0,executing:0},started={prepared:0,executing:0}
   let pause=null
   function pauseBatch(slot,reason,kind='needs_review'){
-    pause??={slot,reason,kind,at:Date.now()}
+    if(!pause||pause.reason==='length_short'&&reason!=='length_short')pause={slot,reason,kind,at:Date.now()}
   }
   try{
     const plan=await readPlan(id),w=wave.parse(plan.w),head=plan.head
@@ -208,6 +213,13 @@ export async function work(id,io={}){
     check(current.account===plan.scope.account&&current.provider===plan.scope.provider,'账号不一致')
     const {provider,account}=plan.scope
     check(['free','ws'].includes(provider)&&(!plan.scope.native||plan.scope.channel==='pirten'),'历史批次不能换平台重放')
+   function held(slot,review=false){
+     if(transportState(root,plan.scope).paused)pauseBatch(slot,'transport_hold')
+     else if(cooldown(root,account))pauseBatch(slot,'provider_hold')
+     // A length-only pause prevents new slots. It does not invalidate a
+     // sibling's already authorized acceptance work in its original thread.
+     return !!pause&&(!review||pause.reason!=='length_short')
+   }
    const cachedRust=!!plan.scope.kit&&await hasRustImage(plan.scope.kit)
    const layout=plan.scope.layout
    if(layout){
@@ -247,13 +259,15 @@ export async function work(id,io={}){
     async function admitted(t){
       const deadline=Date.now()+2100000
       while(Date.now()<deadline&&!pause){
+        if(held(t.slot))break
         if(starting>=(cachedRust?5:plan.scope.kit||plan.scope.recoveryOf?2:5)){await sleep(500);continue}
         starting++
         try{
           const line=await dockerRun('exec',vault,'grep','MemAvailable','/proc/meminfo')
           const kib=Number(line.split(/\s+/)[1])
-          if(kib>1600*1024&&!pause)return await prepareSlot(id,w.project,branchFor(w.project),t.prior?.head||head,t)
+          if(kib>1600*1024&&!held(t.slot))return await prepareSlot(id,w.project,branchFor(w.project),t.prior?.head||head,t)
         }finally{starting--}
+        if(pause)break
         await sleep(10000)
      }
      throw new Block('启动条件不足')
@@ -265,7 +279,7 @@ export async function work(id,io={}){
     }
     async function runner(){
       while(queue.length&&!pause){
-        if(cooldown(root,account)){pauseBatch(null,'provider_hold');break}
+        if(held(null))break
         const seat=acquire(id,root)
         if(!seat){await sleep(900+Math.random()*300);continue}
         const t=queue.shift(),slot=t.slot,startedAt=Date.now()
@@ -279,16 +293,16 @@ export async function work(id,io={}){
           if(pause)throw new Block('批次已暂停')
           // Synchronize only seats of this wave. A changing limit or competing wave must never deadlock.
           while(alignStart&&!pause&&started.prepared<w.tasks.length&&Date.now()<gateDeadline&&readPolicy(root).limit>=w.tasks.length){
-            if(cooldown(root,account)){pauseBatch(slot,'provider_hold');break}
+            if(held(slot))break
             await sleep(250)
           }
-          while(!pause){
+          while(!held(slot)){
             const index=leasesForStart()
             if(index.includes(seat))break
             await sleep(750)
           }
           if(pause)throw new Block('批次已暂停')
-          if(cooldown(root,account)){pauseBatch(slot,'provider_hold');throw new Block('服务冷却中')}
+          if(held(slot))throw new Block('服务暂停中')
           launched=true
           executing++
           started.executing++
@@ -299,7 +313,7 @@ export async function work(id,io={}){
           finally{executing--}
           exit=run.exit
           metrics=await measureSlot(w,id,t.prior?.head||head,t,loc.cid,exit,loc.rulesHash)
-          if(plan.scope.native&&shouldReview(metrics,run)&&!pause&&!cooldown(root,account)){
+          if(plan.scope.native&&shouldReview(metrics,run)&&!held(slot,true)){
             const active=readPolicy(root)
             if(active.account===account&&active.provider===provider){
               const first={commit:metrics.commit,calls:metrics.calls}
@@ -338,16 +352,22 @@ export async function work(id,io={}){
             metrics.flags.push('model_unverified')
           }
           if(run.error){metrics.executionError=run.error;metrics.flags.push(run.timedOut?'execution_timeout':'execution_error')}
-          if(metrics.providerDenied||exit!==0&&!metrics.calls){
+          if(metrics.providerDenied||exit!==0&&!metrics.calls&&!issue&&!metrics.streamFailure){
             const status=metrics.providerDenied
             if(status===429)hold(root,account,metrics.retryAfter)
-            const reason=status===429?'rate_limited':status?'provider_denied':'startup_error'
-            metrics.error=fault({code:reason,status,exit,retryAfter:metrics.retryAfter,message:reason,detail:metrics.providerDetail,cause:run.error},'provider')
+            const reason=status===429?'rate_limited':[401,403].includes(status)?'auth_failed':status>=500?'upstream_error':status?'provider_denied':'startup_error'
+            metrics.error=fault({code:reason,status,exit,retryAfter:metrics.retryAfter,message:reason,detail:status?'HTTP '+status:undefined,retryable:false,cause:run.error},'provider')
             metrics.gitAudit='review'
             metrics.flags.push(reason)
             pauseBatch(slot,reason,[401,403].includes(metrics.providerDenied)?'blocked_auth':'needs_review')
           }
           annotateStream(metrics,exit,metrics.streamFailure)
+          if(metrics.error?.code==='STREAM_INTERRUPTED'){
+            try{
+              const guard=recordFailure(root,plan.scope,id,slot,metrics.streamFailure)
+              if(guard.paused)metrics.transportHold=true
+            }catch{metrics.flags.push('transport_store_failed');pauseBatch(slot,'transport_store_failed')}
+          }
           if(metrics.gitAudit==='review'){
             metrics.flags.push('audit_review')
             metrics.error??=fault({code:'AUDIT_REVIEW',message:'执行或 Git 审计未通过',exit,detail:metrics.flags.join(', '),cause:run.error},'audit')

@@ -160,10 +160,13 @@ export function diagnosis(s){
     item:Number(m.slot?.slice(4)),phase:m.phase,exit:m.exit,signal:m.signal,calls:m.calls,
     commits:m.commitCount,clean:m.uncommitted===false,sealed:m.sealed,changed:m.changed,uncommitted:m.uncommitted,outside:m.outside,archived:m.archived,gitAudit:m.gitAudit,
     budget:m.governor,pendingTools:m.pendingTools,unmatchedTools:m.unmatchedTools,usageHealthy:m.usageHealthy,
-    handoff:m.completion?.state,providerStatus:m.providerDenied,error:m.error,notStarted:m.notStarted
+    handoff:m.completion?.state,streamFailure:m.streamFailure,dirtyCount:m.dirtyCount,replayAllowed:false,
+    disposition:m.notStarted?'not_started':m.outside?'scope_review':m.uncommitted?'inspect_draft':m.commitCount?'inspect_commit':
+      m.completion?.source==='worker'?'read_handoff':'inspect_execution',
+    providerStatus:m.providerDenied,error:m.error,notStarted:m.notStarted
  }))
  const limited=problems.some(m=>m.providerStatus===429||m.error?.status===429)
- return {status:s.status,counts:s.counts,length:s.length,problems,pause:s.pause,error:s.error,inspection:s.inspection,
+ return {status:s.status,counts:s.counts,length:s.length,transportHold:s.transportHold,problems,pause:s.pause,error:s.error,inspection:s.inspection,
    retained:jobs.filter(m=>m.archived&&m.sealed&&m.gitAudit==='verified'&&m.exit===0&&!m.outside&&!m.uncommitted).length,
    dispatched:false,next:limited?'遵守限流，保留在途结果':problems.length?'保留异常现场，核对合并回归和已验证项，不重投':s.status==='pending'?'继续监看':'依据核验结果汇报'}
 }

@@ -3,6 +3,21 @@ from pathlib import Path
 from budget import Meter,allowed,phase,run,hooks
 
 class Budget(unittest.TestCase):
+    def test_error_categories(self):
+        from probe import classify_error
+        for line,expected in [
+            (b'ERROR: stream disconnected before completion: decoding response body',dict(streamFailure='DECODE')),
+            (b'ERROR: stream disconnected before completion: error sending request',dict(streamFailure='SEND')),
+            (b'ERROR: stream disconnected before completion',dict(streamFailure='DISCONNECTED')),
+            (b'ERROR: unexpected status code: 524',dict(providerDenied=524)),
+            (b'ERROR: HTTP/1.1 503',dict(providerDenied=503)),
+            (b'ERROR: unexpected status 429 retry-after: 30',dict(providerDenied=429,retryAfter=30)),
+            (b'ERROR: 401 access denied',dict(providerDenied=401)),
+            (b'ERROR: status 403',dict(providerDenied=403)),
+            (b'ERROR: failed at line 429',{}),(b'tool: error sending request',{})]:
+            row={}
+            classify_error(line,row)
+            self.assertEqual(row,expected)
     def test_probe_receipt(self):
         from probe import apply_budget
         valid=dict(stage='handoff',calls=68,peak=11111,usageHealthy=True,pendingTools=0,unmatchedTools=0)

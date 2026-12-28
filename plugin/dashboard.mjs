@@ -1,3 +1,4 @@
+import {classifySlots,transportState,acknowledge} from './transport.mjs'
 import {policy,seats,updateLimit,levels,profiles,switchAccount} from './limits.mjs'
 import {bindingStats} from './bindings.mjs'
 import {rollup} from './supervision.mjs'
@@ -97,18 +98,19 @@ async function data(path){
  }
 
  if(path==='/workspaces')return memo('catalog',9000,async()=>({projects:await catalog()}))
- if(path==='/batches')return {version,bindings:bindingStats(join(root,'native')),groups:groups(),preparations:sourceActivity(),batches:list(),...profiles(),...policy(),levels,occupied:seats().length}
+ if(path==='/batches')return {version,transport:transportState(root,policy()),bindings:bindingStats(join(root,'native')),groups:groups(),preparations:sourceActivity(),batches:list(),...profiles(),...policy(),levels,occupied:seats().length}
  if(path==='/recent')return memo('recent',45000,async()=>({recent:await history()}))
  const batch=list().find(x=>path==='/batch/'+x.id)
  if(!batch)return null
  return memo(batch.id+batch.state,batch.state==='pending'?650:30000,async()=>{
    const [r,plan]=await Promise.all([status(batch.id),memo('plan:'+batch.id,600000,async()=>({tasks:await taskList(batch)})).catch(()=>({tasks:[]}))])
-    return {telemetry:r.telemetry,pause:r.pause,peaks:r.peaks,started:r.started,rows:batch.slots.map(slot=>{
+    const rows=batch.slots.map(slot=>{
      const {exit,seconds}=r.results?.find(x=>x.slot===slot)||{}
      const loc=r.workspaces?.find(x=>x.slot===slot)
-     const {note,...telemetry}=r.slots?.[slot]||{}
+     const {note,providerDetail,...telemetry}=r.slots?.[slot]||{}
      return {slot,exit,seconds,summary:plan.tasks.find(t=>t.slot===slot)?.task?.slice(0,115),container:loc?.name,dir:loc?.dir,base:r.head,legacy:r.legacy,expected:loc?.branch,...telemetry}
-   })}
+   })
+    return {telemetry:r.telemetry,pause:r.pause,peaks:r.peaks,started:r.started,rows,classification:classifySlots(rows)}
  })
 }
 const clients=new Set()
@@ -137,7 +139,7 @@ export function dashboard(){
    if(req.headers.host!==host||
       (req.headers.origin&&req.headers.origin!=='http://'+host))return end(403)
    try{
-     if(req.method==='POST'&&['/limit','/account-import','/account-switch'].includes(req.url)){
+     if(req.method==='POST'&&['/limit','/account-import','/account-switch','/transport-release'].includes(req.url)){
        const max=req.url==='/account-import'?262144:256
        if(req.headers.origin!=='http://'+host||req.headers['x-pirten-view']!=='1'||
           req.headers['content-type']!=='application/json'||!(Number(req.headers['content-length'])<=max))return end(403)
@@ -147,7 +149,11 @@ export function dashboard(){
        let next
        try{
          const input=JSON.parse(body)
-         next=req.url==='/limit'?updateLimit(input):req.url==='/account-switch'?switchAccount(input):await importProfile(input)
+         if(req.url==='/transport-release'){
+           const p=policy()
+           if(input.rev!==p.rev||seats().length)return end(409,'{}')
+           next=acknowledge(root,p,input.revision)
+         }else next=req.url==='/limit'?updateLimit(input):req.url==='/account-switch'?switchAccount(input):await importProfile(input)
        }catch{return end(400)}
        res.setHeader('Content-Type','application/json')
        if(!next)return end(409,'{}')

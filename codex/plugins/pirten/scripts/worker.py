@@ -19,6 +19,25 @@ def extract(data, root):
             if item.mode & 0o111:
                 dest.chmod(0o755)
 
+def failure(tail):
+    # Keep the category, never return request bodies or raw client diagnostics.
+    reason=None
+    for line in tail.lower().splitlines():
+        text=line.strip()
+        if not text.startswith((b"error:",b"reconnecting",b"warning:")):continue
+        status=re.search(rb"(?:\bhttp(?:/[0-9.]+)?|\bstatus(?: code)?|^error:)\s*[:=]?\s*([45]\d\d)\b",text)
+        if status:
+            code=int(status[1])
+            if code==429:return "RATE_LIMIT"
+            if code in (401,403):return "AUTH_DENIED"
+            reason="HTTP_"+str(code)
+        elif b"too many requests" in text or b"rate_limit_exceeded" in text:return "RATE_LIMIT"
+        elif text.startswith(b"error:") and not reason:
+            if b"decoding response body" in text:reason="STREAM_DECODE"
+            elif b"error sending request" in text:reason="STREAM_SEND"
+            elif b"stream disconnected before completion" in text:reason="STREAM_DISCONNECTED"
+    return reason
+
 def process(root):
     task=json.loads((root/"task.json").read_bytes())
     slot=task["slot"]
@@ -64,7 +83,7 @@ def process(root):
         with (tmp/"request").open("w+b") as prompt, tempfile.TemporaryFile() as log:
             prompt.write(task["prompt"].encode())
             prompt.seek(0)
-            proc=sp.Popen(args,env=child,stdin=prompt,stdout=log,stderr=sp.STDOUT,
+            proc=sp.Popen(args,env=child,stdin=prompt,stdout=sp.DEVNULL,stderr=log,
                           start_new_session=os.name!="nt")
             deadline=time.monotonic()+2100
             stamp=None
@@ -96,10 +115,10 @@ def process(root):
                    for p,h in zip(pinned,hashes)):
                 error="RULES_CHANGED"
             log.seek(max(0,log.tell()-65536))
-            tail=log.read().lower()
-            if re.search(rb"(?:http|status|error|response)\D{0,18}429\b|too many requests|rate_limit_exceeded",tail):
-                error="RATE_LIMIT"
+            reason=failure(log.read())
+            if reason=="RATE_LIMIT":error=reason
             elif proc.returncode:
+                if reason and error in (None,"TOOL_RESULT_PENDING","TELEMETRY_UNAVAILABLE"):error=reason
                 error=error or "CODEX_EXIT_"+str(proc.returncode)
     body=""
     if note.is_file() and not note.is_symlink() and note.stat().st_nlink==1 and note.stat().st_size<=32768:

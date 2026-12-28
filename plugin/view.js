@@ -4,7 +4,7 @@ const clock=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false})
 const date=t=>new Date(t).toLocaleString('zh-CN',{hour12:false})
 const duration=s=>s==null?'—':Math.floor(s/60)+' 分 '+Math.floor(s%60)+' 秒'
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-const flags={telemetry_unavailable:'用量记录异常',tool_result_pending:'工具结果未配对',rules_changed:'本槽规则缺失或内容改变',budget_stop:'上下文保护停止 · 保留现场',second_pass_incomplete:'追加复核未完成，保留现场',length_short:'低于 18 次，暂停扩容',length_unknown:'调用计数无法核实',length_handoff:'已到交接线',length_limit:'已到平台上限',stream_interrupted:'模型响应流中断',rate_limited:'服务端限流',startup_error:'启动失败，停止派发',interrupted:'批次已中止，未确认模型调用',not_started:'未派发',batch_frozen:'因批次冻结未派发',preparation_failed:'容器准备失败',execution_timeout:'等待退出文件超时',execution_error:'执行阶段异常',provider_denied:'服务端拒绝请求',archive_or_run_failed:'执行或归档异常',seal_failed:'容器封存失败',worker_rejected:'工作进程异常',git_invalid:'Git 归属校验失败',session_count:'会话数量异常',audit_review:'Git 审计需复核',exit_unknown:'无退出记录',nonzero_exit:'执行失败',usage_unknown:'暂无调用数据',below_18:'低于 18 次',handoff_required:'达到预算交接线',limit_reached:'达到上限',no_tools_seen:'未检测到工具调用',no_committed_diff:'无提交差异',dirty:'存在未提交改动',outside_ownership:'变更越界'}
+const flags={transport_hold:'集中断流保护',transport_store_failed:'断流记录写入失败',auth_failed:'认证或权限异常',upstream_error:'上游响应异常',telemetry_unavailable:'用量记录异常',tool_result_pending:'工具结果未配对',rules_changed:'本槽规则缺失或内容改变',budget_stop:'上下文保护停止 · 保留现场',second_pass_incomplete:'追加复核未完成，保留现场',length_short:'低于 18 次，暂停扩容',length_unknown:'调用计数无法核实',length_handoff:'已到交接线',length_limit:'已到平台上限',stream_interrupted:'模型响应流中断',rate_limited:'服务端限流',startup_error:'启动失败，停止派发',interrupted:'批次已中止，未确认模型调用',not_started:'未派发',batch_frozen:'因批次冻结未派发',preparation_failed:'容器准备失败',execution_timeout:'等待退出文件超时',execution_error:'执行阶段异常',provider_denied:'服务端拒绝请求',archive_or_run_failed:'执行或归档异常',seal_failed:'容器封存失败',worker_rejected:'工作进程异常',git_invalid:'Git 归属校验失败',session_count:'会话数量异常',audit_review:'Git 审计需复核',exit_unknown:'无退出记录',nonzero_exit:'执行失败',usage_unknown:'暂无调用数据',below_18:'低于 18 次',handoff_required:'达到预算交接线',limit_reached:'达到上限',no_tools_seen:'未检测到工具调用',no_committed_diff:'无提交差异',dirty:'存在未提交改动',outside_ownership:'变更越界'}
 const labels={blocked_403:'服务端拒绝 · 403',blocked_auth:'服务端拒绝',pending:'执行中或排队',finished:'执行已结束',needs_review:'待核对',preflight_failed:'预检失败'}
 async function api(path){
  const r=await fetch(path,{headers:{'X-Pirten-View':'1'},signal:AbortSignal.timeout(50000)})
@@ -57,7 +57,13 @@ function renderGroups(b,rows){
  panel.hidden=!layout
  if(!layout)return
  $('parallelCount').textContent=layout.groups+' 组 · 每组最多 '+layout.size+' 项 · 共 '+rows.length+' 项'
- const cards=[]
+ const c=data.classification
+ const cards=[
+ ...(c?[
+ ['运行中',c.running,'其余未启动或待核实 '+c.other],
+ ['响应流中断',c.stream,'解码 '+c.DECODE+' · 发送 '+c.SEND+' · 断开 '+c.DISCONNECTED],
+ ['其他审计异常',c.review,'含非断流的服务错误'],
+ ['Git 审计通过',c.verified,'另需核对交接与业务验收']]:[]),]
  for(let index=0;index<layout.groups;index++){
    const group=rows.slice(index*layout.size,(index+1)*layout.size)
    const running=group.filter(r=>r.executorRunning&&!r.sealed).length
@@ -75,7 +81,13 @@ function render(b,data){
  const totals=k=>values.length?fmt(values.reduce((a,r)=>a+(r[k]||0),0)):'—'
  const hits=values.filter(r=>r.calls>=18).length
  const peaks=values.map(r=>r.peakInput).filter(Number.isFinite)
+ const c=data.classification
  const cards=[
+ ...(c?[
+ ['运行中',c.running,'其余未启动或待核实 '+c.other],
+ ['响应流中断',c.stream,'解码 '+c.DECODE+' · 发送 '+c.SEND+' · 断开 '+c.DISCONNECTED],
+ ['其他审计异常',c.review,'含非断流的服务错误'],
+ ['Git 审计通过',c.verified,'另需核对交接与业务验收']]:[]),
  ['批次调用总数',totals('calls'),values.length+' / '+rows.length+' 个槽位有记录'],
  ['达到 18 次',values.length?hits+' / '+values.length:'—','按有记录的槽位统计'],
  ['工具调用',totals('tools'),'收到 '+totals('toolResults')+' 次工具结果'],
@@ -102,6 +114,10 @@ function render(b,data){
    if(r.governor && r.governor!=='normal')alerts.push(({warn:'限制扩读',finish:'收尾中',handoff:'交接保护',commit:'仅限提交',stop:'保护停机',invalid:'预算异常'})[r.governor]||'预算核验')
    else if(r.budget==='wrap')alerts.push('开始收尾')
    if(r.readError)alerts.push('读取异常')
+   if(r.error?.code==='STREAM_INTERRUPTED')alerts.push(({DECODE:'响应体解码失败',SEND:'请求发送失败，受理未知',DISCONNECTED:'响应提前断开'})[r.streamFailure]||'响应未完成')
+   if(Number.isInteger(r.providerDenied))alerts.push('HTTP '+r.providerDenied)
+   if(r.gitAudit==='review'&&r.uncommitted)alerts.push('未提交改动待核对')
+   if(r.gitAudit==='review'&&r.commitCount>0)alerts.push('已有提交待核对')
    const note=r.calls==null?'尚无统计':r.calls<18?(r.exit!=null?'短会话 · 未达 18 次':'目标 18 次，实际 '+r.calls+' 次'):r.calls>=68||r.peakInput>=180000?'已到交接线':r.lengthState==='unknown'?'计数待核实':'已达到 18 次'
     const label=r.phase==='frozen'?'因批次冻结未派发':r.phase==='prepare_failed'?'准备失败':r.notStarted?'未启动':r.interrupted?'已中止':r.exit!=null?'退出码 '+r.exit:r.executorRunning?'执行中':r.phase==='starting'?'正在启动':r.phase==='auditing'?'审计中':pending?(r.calls?'已产生调用':'等待数据'):'未返回退出码'
     if(r.notStarted)return '<div class="skipped"><b>'+slotLabel+'</b><span class="badge warn">'+label+'</span>'+task+(r.pauseReason?'<div class="issue">⚠ 冻结原因：'+esc(flags[r.pauseReason]||r.pauseReason)+'</div>':'')+'</div>'
@@ -267,6 +283,13 @@ $('saveAccount').onclick=async()=>{
  }catch{note.textContent='导入失败。请核对脚本格式、备注是否重复、配置版本和本机加密状态。'}
  finally{$('scriptFile').value='';managing=false;updateAccounts(current);refresh(true)}
 }
+$('releaseTransport').onclick=async()=>{
+ const guard=current?.transport
+ if(!guard?.revision||!confirm('已核实服务和现有任务？解除后仅允许后续新派发，不会重投失败任务。'))return
+ try{await accountPost('/transport-release',{revision:guard.revision,rev:current.rev})}
+ catch{$('error').textContent='保护状态已更新或仍有在途任务，请核对当前状态。'}
+ refresh(true)
+}
 function updateControls(x){
  if(current&&x.rev<current.rev)return
  if('bindings' in x){
@@ -274,6 +297,13 @@ function updateControls(x){
    $('bindings').textContent=b?'自动绑定 '+b.bound+' / '+b.total+' 个工作区 · '+b.sessions+' 个已登记会话'+(b.failed?' · '+b.failed+' 个待重试':''):'等待 DSH 登记工作区'
  }
  if(current&&current.account!==x.account){dirtyLimit=false;chosen=null}
+ if('transport' in x){
+   const g=x.transport
+   $('transport').hidden=!g?.paused
+   $('releaseTransport').disabled=!!x.occupied||!g?.revision
+   $('transportMessage').textContent=g?.unavailable?'无法核实断流记录，保留现场，检查本机存储。':
+     g?.paused?'本账户当前接口在 '+g.windowSeconds+' 秒窗口内记录 '+g.count+' 个独立槽断流。阈值 '+g.threshold+'。在途任务继续，空闲后可解除。':''
+ }
  current=x
  updateAccounts(x)
  if(!$('limit').options.length)$('limit').replaceChildren(...x.levels.map(n=>new Option(n,n)))
