@@ -20,6 +20,7 @@ function audit(r){
  const state=r.gitVerified?(r.uncommitted?'有未提交改动':'工作树干净'):'Git 未核实'
  const short=x=>x?esc(x.slice(0,10)):'—'
  return '<div class="audit"><span class="badge '+(r.legacy||r.uncommitted||r.gitAudit==='review'?'warn':r.gitVerified?'ok':'')+'">'+mode+'</span>'+
+ (r.emergency?.stale===true?'<span class="badge warn">紧急修复已更新（未入封存）</span><span>修复后 '+fmt(r.emergency.callsAfter)+' 次调用 · 提交 <code>'+short(r.emergency.commitAfter)+'</code></span>':'')+
  '<span>'+state+'</span><span>容器 <code>'+esc(r.container||'—')+'</code></span><span>目录 <code>'+esc(r.dir||'—')+'</code></span>'+
  '<span>分支 <code>'+esc(r.branch||r.expected||'—')+'</code></span><span>基线 → 当前 <code>'+short(r.base)+' → '+short(r.commit)+'</code></span>'+
  '<span>提交 '+fmt(r.commitCount)+' 次</span><span>会话 '+fmt(r.sessions)+' 个</span></div>'

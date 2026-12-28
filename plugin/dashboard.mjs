@@ -1,4 +1,5 @@
 import {operatorPause,setOperatorPause} from './lifecycle.mjs'
+import {readSidecar} from './sidecar.mjs'
 import {externalRecovery} from './coordinator.mjs'
 import {classifySlots,transportState,acknowledge} from './transport.mjs'
 import {policy,seats,updateLimit,levels,profiles,switchAccount} from './limits.mjs'
@@ -43,10 +44,10 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
  const connectionCap=Number.isInteger(maxConcurrent)&&maxConcurrent>0?maxConcurrent:64
  const streamCap=Number.isInteger(maxStreams)&&maxStreams>0?maxStreams:16
  const cache=new Map()
- function memo(key,ttl,get){
+ function memo(key,ttl,get,revision){
   const old=cache.get(key)
-  if(old&&old.until>Date.now())return old.promise
-  const entry={until:Infinity}
+  if(old&&old.revision===revision&&old.until>Date.now())return old.promise
+  const entry={until:Infinity,revision}
   entry.promise=get().then(value=>{
     entry.until=Date.now()+ttl
     return {...value,measured:Date.now()}
@@ -54,9 +55,9 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
   cache.set(key,entry)
   return entry.promise
  }
- function list(){
+ function list({updates=false}={}){
   if(!fs.existsSync(state))return []
-  const running=leases()
+  const running=leases(state)
   const active=fs.existsSync(join(state,'active'))?fs.readFileSync(join(state,'active'),'utf8').trim():''
   return fs.readdirSync(state).filter(id=>/^[a-f0-9]{64}$/.test(id)).flatMap(id=>{
     try{
@@ -69,7 +70,9 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
       const grouping=layout&&Number.isInteger(layout.size)&&layout.size>=1&&layout.size<=32&&
         layout.slots===w.tasks.length&&layout.groups===Math.ceil(w.tasks.length/layout.size)?
         {size:layout.size,groups:layout.groups,slots:layout.slots}:undefined
-      return [{id,account,revision:head.slice(0,12),progress,layout:grouping,legacy:version!==2,project:w.project,slots:w.tasks.map(t=>t.slot),state:stateName,pause:outcome.pause,peaks:outcome.peaks,started:outcome.started,active:stateName==='pending'||id===active||running.includes(id),start:fs.statSync(plan).mtimeMs}]
+      const slots=w.tasks.map(t=>t.slot)
+      const emergencyUpdates=updates&&version===2?slots.filter(slot=>readSidecar(state,id,slot)).length:undefined
+      return [{id,account,revision:head.slice(0,12),progress,layout:grouping,legacy:version!==2,project:w.project,slots,emergencyUpdates,state:stateName,pause:outcome.pause,peaks:outcome.peaks,started:outcome.started,active:stateName==='pending'||id===active||running.includes(id),start:fs.statSync(plan).mtimeMs}]
     }catch{return []}
   }).sort((a,b)=>Number(b.active)-Number(a.active)||b.start-a.start)
  }
@@ -111,12 +114,14 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
     const listResult=listEmergency({state}),runs=statusEmergency({state})
     return {ok:true,count:listResult.count,items:listResult.items,runs:runs.runs,policy:runs.policy,occupied:runs.occupied}
   }
-  if(path==='/batches')return memo('batches',1500,async()=>({version,operatorUntil:operatorPause(state,policy(state).account),transport:transportState(state,policy(state)),bindings:bindingStats(join(state,'native')),groups:groups(state),preparations:sourceActivity(),batches:list(),...profiles(state),...policy(state),levels,occupied:seats(state).length}))
+  if(path==='/batches')return memo('batches',1500,async()=>({version,operatorUntil:operatorPause(state,policy(state).account),transport:transportState(state,policy(state)),bindings:bindingStats(join(state,'native')),groups:groups(state),preparations:sourceActivity(),batches:list({updates:true}),...profiles(state),...policy(state),levels,occupied:seats(state).length}))
   if(path==='/recent')return memo('recent',45000,async()=>({recent:await history()}))
   const batch=list().find(x=>path==='/batch/'+x.id)
   if(!batch)return null
+  // An atomic sidecar rename changes the directory even for repairs run from the CLI.
+  const revision=!batch.legacy&&batch.state!=='pending'?fs.statSync(join(state,batch.id)).mtimeMs:undefined
   return memo(batch.id+batch.state,batch.state==='pending'?650:30000,async()=>{
-    const [r,plan]=await Promise.all([status(batch.id),memo('plan:'+batch.id,600000,async()=>({tasks:await taskList(batch)})).catch(()=>({tasks:[]}))])
+    const [r,plan]=await Promise.all([status(batch.id,undefined,state),memo('plan:'+batch.id,600000,async()=>({tasks:await taskList(batch)})).catch(()=>({tasks:[]}))])
     const rows=batch.slots.map(slot=>{
       const {exit,seconds}=r.results?.find(x=>x.slot===slot)||{}
       const loc=r.workspaces?.find(x=>x.slot===slot)
@@ -124,7 +129,7 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
       return {slot,exit,seconds,summary:plan.tasks.find(t=>t.slot===slot)?.task?.slice(0,115),container:loc?.name,dir:loc?.dir,base:r.head,legacy:r.legacy,expected:loc?.branch,...telemetry}
     })
     return {telemetry:r.telemetry,pause:r.pause,peaks:r.peaks,started:r.started,rows,classification:classifySlots(rows)}
-  })
+  },revision)
  }
  async function collectEmergencies(){
   try{

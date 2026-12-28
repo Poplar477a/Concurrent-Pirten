@@ -1,6 +1,7 @@
 import {recordFailure,requireTransport,transportState} from './transport.mjs'
 import {captureNote,completionOf,eligibleLength} from './handoff.mjs'
 import {fault,redact} from './safety.mjs'
+import {readSidecar} from './sidecar.mjs'
 import {cooldown,hold,operatorPause,removeVerified} from './lifecycle.mjs'
 import {guard,protectedPath,outsideCount} from './guard.mjs'
 import {bindBatch,policy,acquireSeat,freeSeat} from './limits.mjs'
@@ -98,7 +99,7 @@ export function digest(w,head,scope){
  return createHash('sha256').update(JSON.stringify(['scoped-v1',w,head,scope])).digest('hex')
 }
 const read=p=>JSON.parse(fs.readFileSync(p,'utf8'))
-export const registered=id=>/^[a-f0-9]{64}$/.test(id)&&fs.existsSync(join(state,id))
+export const registered=(id,root=state)=>/^[a-f0-9]{64}$/.test(id)&&fs.existsSync(join(root,id))
 export function outcomeFor(dir){
  const path=join(dir,'outcome.json')
  const outcome=fs.existsSync(path)?read(path):{status:'pending'}
@@ -474,18 +475,19 @@ export function review(row,exit,head){
  if(row.outside)flags.push('outside_ownership')
  return flags
 }
-export async function status(id,width=12){
- if(!id){const active=leases();if(active.length===1)id=active[0];else if(active.length>1)return {active}}
- if(!id&&fs.existsSync(lock))id=fs.readFileSync(lock,'utf8')
- if(!id)return {recent:fs.existsSync(state)?fs.readdirSync(state).filter(x=>/^[a-f0-9]{64}$/.test(x)).sort((a,b)=>fs.statSync(join(state,b)).mtimeMs-fs.statSync(join(state,a)).mtimeMs).slice(0,10):[]}
+export async function status(id,width=12,root=state){
+ if(!id){const active=leases(root);if(active.length===1)id=active[0];else if(active.length>1)return {active}}
+ const activeFile=join(root,'active')
+ if(!id&&fs.existsSync(activeFile))id=fs.readFileSync(activeFile,'utf8')
+ if(!id)return {recent:fs.existsSync(root)?fs.readdirSync(root).filter(x=>/^[a-f0-9]{64}$/.test(x)).sort((a,b)=>fs.statSync(join(root,b)).mtimeMs-fs.statSync(join(root,a)).mtimeMs).slice(0,10):[]}
  check(/^[a-f0-9]{64}$/.test(id),'无效编号')
- if(!registered(id)){
+ if(!registered(id,root)){
    const p=await loadPlan(id)
    const w=wave.parse(p.w)
    check(digest(w,p.head,p.scope)===id&&Number.isFinite(p.until)&&Date.now()<p.until,'未找到有效预检计划')
    return {id,status:'planned',launched:false,project:w.project,head:p.head,parallel:w.parallel,authorized:p.scope.maxTasks,account:p.scope.account,expires:p.until,workspaces:w.tasks.map(t=>({slot:t.slot,files:t.owned_files}))}
  }
- const dir=join(state,id),{w,head,key,version}=read(join(dir,'plan.json')),out=join(dir,'outcome.json')
+ const dir=join(root,id),{w,head,key,version}=read(join(dir,'plan.json'))
  const outcome=outcomeFor(dir)
  const result={id,key,head,...outcome,official:'unknown',project:w.project}
  if(version===2){
@@ -516,6 +518,12 @@ export async function status(id,width=12){
          }
        }
        metrics.completion=completionOf(dir,id,slot,metrics,r.exit)
+       const repair=readSidecar(root,id,slot)
+       if(repair){
+         const {runId,callsBefore,callsAfter,peakAfter,commitAfter,commitsAdded,outsideFiles,handoffUpdated,updatedAt}=repair
+         metrics.emergency={runId,callsBefore,callsAfter,peakAfter,commitAfter,commitsAdded,outsideFiles,handoffUpdated,updatedAt,
+           stale:callsAfter!==metrics.calls||commitAfter!==metrics.commit}
+       }
        result.results.push(r)
        result.slots[slot]=metrics
       }else if(fs.existsSync(live)){

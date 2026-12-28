@@ -8,6 +8,8 @@ import {location,docker,input,loadPlan,images} from './isolation.mjs'
 import {policy,seats,validId} from './limits.mjs'
 import {fail,redact} from './safety.mjs'
 import {digest} from './core.mjs'
+import {readJsonState} from './state.mjs'
+import {readSidecar,writeSidecar,validBatch,validSlot} from './sidecar.mjs'
 
 const exec=promisify(execFile)
 const defaultState=join(homedir(),'.dsh/state/pirten')
@@ -341,11 +343,11 @@ function loadRecord(state,runId){
 }
 export function listRecords(state=defaultState){
  const dir=recordDir(state)
- if(!fs.existsSync(dir))return []
+ if(!fs.lstatSync(dir,{throwIfNoEntry:false})?.isDirectory())return []
  const rows=[]
- for(const name of fs.readdirSync(dir)){
-  if(!/^[a-f0-9]{32}\.json$/.test(name))continue
-  const record=safeJson(join(dir,name))
+ for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+  if(!entry.isFile()||!/^[a-f0-9]{32}\.json$/.test(entry.name))continue
+  const record=safeJson(join(dir,entry.name))
   if(record)rows.push(record)
  }
  return rows.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0))
@@ -497,13 +499,19 @@ export async function collectEmergency(runId,{state=defaultState,deps={}}={}){
     const peakAfter=Number.isInteger(read.budget?.peak)?read.budget.peak:null
     record={...record,phase:'done',updatedAt:Date.now(),finishedAt:Date.now(),exit,sessionIdAfter:read.session?.id??null,
      sessionFilesAfter:read.sessionFiles??null,sessionPreserved:read.sessionFiles===1&&read.session?.id===record.sessionId,
-     callsAfter,peakAfter,budgetStage:typeof read.budget==='object'?read.budget.stage??null:null,
+     callsAfter,peakAfter,budgetStage:read.budget?.stage??null,
      commitsAdded:rangeBefore.count,changedSinceBefore:rangeBefore.names,changedFromBase:rangeBase.names,
      dirtyAfter,outsideFiles:outside,commitAfter:afterHead,handoffAfter:read.handoff||null,
      handoffUpdated:record.handoffBefore?.sha256&&read.handoff?.sha256?record.handoffBefore.sha256!==read.handoff.sha256:null,
      startedAtMs:Number(markers.start)||null,endedAtMs:Number(markers.end)||null}
     await backend.stop(record.container);started=false
-    saveRecord(state,record);return record
+    saveRecord(state,record)
+    if(record.exit===0&&record.sessionPreserved===true&&record.sessionFilesAfter===1&&
+       Array.isArray(record.outsideFiles)&&record.outsideFiles.length===0){
+     writeSidecar(state,record.batch,record.slot,{...record,peakBefore:record.peakBefore??undefined,
+      handoffSha256:record.handoffAfter?.sha256??undefined,budgetStage:record.budgetStage??undefined})
+    }
+    return record
    }
    if(!wasRunning||read.runnerAlive===false){
     record={...record,phase:'interrupted',updatedAt:Date.now(),finishedAt:Date.now(),observedAt:Date.now(),
@@ -552,8 +560,56 @@ export function statusEmergency({runId,batch,slot,state=defaultState}={}){
  return {ok:true,count:rows.length,runs:rows.slice(0,30).map(publicRecord),policy:policy(state),occupied:occupied(state)}
 }
 
+// Compare saved evidence only. In particular, do not collect a launched run
+// or take the emergency lock (which would create files in the state tree).
+export function reconcileEmergency({state=defaultState,batch,slot}={}){
+ if(slot!=null&&!validSlot(slot))fail('INVALID_SLOT','无效槽位')
+ const id=batch==null?null:resolveBatch(state,batch)
+ const groups=new Map()
+ function runsFor(batch,slot){
+  const key=batch+'|'+slot
+  if(!groups.has(key))groups.set(key,{batch,slot,runs:[]})
+  return groups.get(key).runs
+ }
+ for(const run of listRecords(state)){
+  if(!terminal.has(run.phase)||!validBatch(run.batch)||!validSlot(run.slot)||
+     typeof run.runId!=='string'||!/^[a-f0-9]{32}$/.test(run.runId))continue
+  if((id&&run.batch!==id)||(slot&&run.slot!==slot))continue
+  runsFor(run.batch,run.slot).push(run)
+ }
+ // Sidecars can outlive the corresponding emergency records.
+ const ids=id?[id]:fs.existsSync(state)?fs.readdirSync(state).filter(validBatch):[]
+ for(const batch of ids){
+  const dir=join(state,batch)
+  if(!fs.lstatSync(dir,{throwIfNoEntry:false})?.isDirectory())continue
+  for(const file of fs.readdirSync(dir)){
+   if(!file.endsWith('.emergency.json'))continue
+   const name=file.slice(0,-'.emergency.json'.length)
+   if(validSlot(name)&&(!slot||name===slot))runsFor(batch,name)
+  }
+ }
+ const rows=[]
+ for(const {batch,slot,runs} of groups.values()){
+  const sidecar=readSidecar(state,batch,slot)
+  if(sidecar&&!runs.some(run=>run.runId===sidecar.runId))runs.push({...sidecar,phase:'done'})
+  let sealed
+  const dir=join(state,batch)
+  try{
+   if(fs.lstatSync(dir).isDirectory())sealed=readJsonState(join(dir,slot+'.final'),'final').metrics
+  }catch{} // A missing or damaged final leaves the sealed columns unknown.
+  for(const run of runs){
+   rows.push({batch,slot,runId:run.runId,phase:run.phase,
+    sealedCalls:sealed?.calls??null,emergencyCalls:run.callsAfter??run.callsObserved??null,
+    sealedCommit:sealed?.commit??null,emergencyCommit:run.commitAfter??run.commitObserved??null,
+    sidecarPresent:sidecar?.runId===run.runId,updatedAt:run.updatedAt??run.finishedAt??null})
+  }
+ }
+ rows.sort((a,b)=>b.updatedAt-a.updatedAt)
+ return {ok:true,count:rows.length,rows}
+}
+
 // ---------------------------------------------------------------------------
-// Operator CLI: list | inspect | run | status (internal --watch)
+// Operator CLI: list | inspect | run | status | reconcile (internal --watch)
 // ---------------------------------------------------------------------------
 async function waitFor(state,runId,timeoutMs=2400000){
  const end=Date.now()+timeoutMs
@@ -579,6 +635,8 @@ if(process.argv[1]&&import.meta.filename===process.argv[1]){
    process.exitCode=terminal.has(record.phase)&&record.phase==='done'?0:1
   }else if(command==='list'){
    console.log(JSON.stringify(listEmergency({state,batch:batchOpt,includeReleased:flag('--all')}),null,2))
+  }else if(command==='reconcile'&&!rest.length){
+   console.log(JSON.stringify(reconcileEmergency({state,batch:batchOpt,slot:slotOpt}),null,2))
   }else if(command==='inspect'&&rest.length===2){
    const report=await inspectEmergency(rest[0],rest[1],{state})
    console.log(JSON.stringify(report,null,2))
@@ -603,7 +661,7 @@ if(process.argv[1]&&import.meta.filename===process.argv[1]){
     console.log(JSON.stringify(statusEmergency({batch:batchOpt,slot:slotOpt,state}),null,2))
    }
   }else{
-   console.log(JSON.stringify({ok:false,code:'USAGE',usage:'node emergency.mjs list [--batch 前缀] | inspect 批次 槽位 | run 批次 槽位 [--prompt-file 文件] [--wait] | status [runId] [--wait]'},null,2))
+   console.log(JSON.stringify({ok:false,code:'USAGE',usage:'node emergency.mjs list [--batch 前缀] | inspect 批次 槽位 | run 批次 槽位 [--prompt-file 文件] [--wait] | status [runId] [--wait] | reconcile [--batch 前缀] [--slot 槽位]'},null,2))
    process.exitCode=2
   }
  }catch(error){

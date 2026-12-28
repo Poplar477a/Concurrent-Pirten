@@ -4,10 +4,12 @@ import fs from 'node:fs'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {execFileSync} from 'node:child_process'
 import {digest} from './core.mjs'
 import {location} from './isolation.mjs'
+import {readSidecar} from './sidecar.mjs'
 import {listEmergency,sealedIssues,buildEmergencyPrompt,validatePrompt,parseDirty,allowedFile,validateSlotRead,
- inspectEmergency,runEmergency,collectEmergency} from './emergency.mjs'
+ inspectEmergency,runEmergency,collectEmergency,reconcileEmergency} from './emergency.mjs'
 
 const SID='01a2bc90-4d81-7c82-be62-f1f2aea6f068',CID='c'.repeat(64),BASE='a'.repeat(40),NEXT='b'.repeat(40)
 
@@ -182,7 +184,108 @@ test('runner exit without receipts becomes interrupted and reseals the container
  assert.equal(final.note,'runner_exited_without_receipt')
  assert.equal(final.callsObserved,20)
  assert.equal(ctx.statuses.task7,'exited')
+ assert.equal(fs.existsSync(join(fix.dir,'task7.emergency.json')),false)
+ const [row]=reconcileEmergency({state:fix.state}).rows
+ assert.equal(row.phase,'interrupted')
+ assert.equal(row.emergencyCalls,20)
+ assert.equal(row.sidecarPresent,false)
  rmSync(fix.state,{recursive:true,force:true})
+})
+
+test('successful collection publishes a summary without changing the sealed final or outcome',async t=>{
+ const fix=makeState(),{id,state,dir}=fix
+ t.after(()=>rmSync(state,{recursive:true,force:true}))
+ const {ctx,deps}=fakeBackend(fix)
+ const final=join(dir,'task7.final'),outcome=join(dir,'outcome.json')
+ const sealed=fs.readFileSync(final),original='{"status":"needs_review"}\n'
+ fs.writeFileSync(outcome,original)
+ const {runId}=await runEmergency({batch:id,slot:'task7',state,deps})
+ assert.equal(readSidecar(state,id,'task7'),null)
+ ctx.complete()
+ const done=await collectEmergency(runId,{state,deps})
+ assert.equal(done.phase,'done')
+ assert.deepEqual(readSidecar(state,id,'task7'),{
+  version:1,batch:id,slot:'task7',runId,finishedAt:done.finishedAt,updatedAt:done.updatedAt,exit:0,
+  callsBefore:9,callsAfter:26,peakBefore:22000,peakAfter:30000,commitBefore:BASE,commitAfter:NEXT,
+  commitsAdded:1,outsideFiles:[],sessionPreserved:true,handoffUpdated:true,handoffSha256:'2'.repeat(64),budgetStage:'normal'
+ })
+ assert.deepEqual(fs.readFileSync(final),sealed)
+ assert.equal(fs.readFileSync(outcome,'utf8'),original)
+ assert.deepEqual(JSON.parse(fs.readFileSync(join(state,'emergency',runId+'.json'))),done)
+ fs.unlinkSync(join(dir,'task7.emergency.json'))
+ assert.deepEqual(await collectEmergency(runId,{state,deps}),done)
+ assert.equal(fs.existsSync(join(dir,'task7.emergency.json')),false,'terminal polls must not republish')
+})
+
+for(const [reason,change] of [
+ ['outside edit',read=>{read.dirty='?? src/b.rs'}],
+ ['different session',read=>{read.session.id='other'}],
+ ['multiple sessions',read=>{read.sessionFiles=2}],
+ ['nonzero exit',read=>{read.markers.exit='1'}]
+])test('no sidecar for a completed run with '+reason,async t=>{
+ const fix=makeState(),{id,state,dir}=fix
+ t.after(()=>rmSync(state,{recursive:true,force:true}))
+ const {ctx,deps}=fakeBackend(fix)
+ const {runId}=await runEmergency({batch:id,slot:'task7',state,deps})
+ ctx.complete()
+ const readSlot=deps.readSlot
+ deps.readSlot=async(...args)=>{const read=await readSlot(...args);change(read);return read}
+ const done=await collectEmergency(runId,{state,deps})
+ assert.equal(done.phase,'done')
+ assert(done.outsideFiles.length||!done.sessionPreserved||done.exit!==0)
+ assert.equal(fs.existsSync(join(dir,'task7.emergency.json')),false)
+ assert.equal(reconcileEmergency({state}).rows[0].sidecarPresent,false)
+})
+
+test('a missing batch directory does not block collection or recreate the batch',async t=>{
+ const fix=makeState(),{id,state,dir}=fix
+ t.after(()=>rmSync(state,{recursive:true,force:true}))
+ const {ctx,deps}=fakeBackend(fix)
+ const {runId}=await runEmergency({batch:id,slot:'task7',state,deps})
+ ctx.complete()
+ rmSync(dir,{recursive:true})
+ assert.equal((await collectEmergency(runId,{state,deps})).phase,'done')
+ assert.equal(fs.existsSync(dir),false)
+ const [row]=reconcileEmergency({state}).rows
+ assert.equal(row.sealedCalls,null)
+ assert.equal(row.emergencyCalls,26)
+ assert.equal(row.sidecarPresent,false)
+})
+
+test('reconcile and CLI compare terminal runs by ID, filter slots and read sidecar-only evidence',async t=>{
+ const fix=makeState(),{id,state}=fix
+ t.after(()=>rmSync(state,{recursive:true,force:true}))
+ const {ctx,deps}=fakeBackend(fix)
+ const {runId}=await runEmergency({batch:id,slot:'task7',state,deps})
+ await runEmergency({batch:id,slot:'task8',state,deps})
+ assert.equal(reconcileEmergency({state}).count,0)
+ ctx.complete()
+ const done=await collectEmergency(runId,{state,deps})
+ const filter={state,batch:id.slice(0,8),slot:'task7'}
+ const expected={ok:true,count:1,rows:[{batch:id,slot:'task7',runId,phase:'done',sealedCalls:9,emergencyCalls:26,
+  sealedCommit:BASE,emergencyCommit:NEXT,sidecarPresent:true,updatedAt:done.updatedAt}]}
+ const snapshot=()=>fs.readdirSync(state,{recursive:true}).sort().map(name=>{
+  const path=join(state,name),stat=fs.statSync(path)
+  return [name,stat.mtimeMs,stat.isFile()?fs.readFileSync(path):null]
+ })
+ const before=snapshot()
+ assert.deepEqual(reconcileEmergency(filter),expected)
+ const output=execFileSync(process.execPath,[join(import.meta.dirname,'emergency.mjs'),'reconcile','--state',state,
+  '--batch',filter.batch,'--slot',filter.slot],{encoding:'utf8'})
+ assert.deepEqual(JSON.parse(output),expected)
+ assert.equal(reconcileEmergency({...filter,slot:'task8'}).count,0)
+ assert.throws(()=>reconcileEmergency({...filter,slot:'../task7'}),{code:'INVALID_SLOT'})
+ assert.throws(()=>reconcileEmergency({...filter,batch:'../bad'}),{code:'INVALID_BATCH'})
+ assert.deepEqual(snapshot(),before)
+ fs.unlinkSync(join(state,'emergency',runId+'.json'))
+ assert.deepEqual(reconcileEmergency(filter),expected)
+ const failed={batch:id,slot:'task7',runId:'f'.repeat(32),phase:'failed',finishedAt:done.updatedAt+1}
+ fs.writeFileSync(join(state,'emergency',failed.runId+'.json'),JSON.stringify(failed))
+ const {rows}=reconcileEmergency({state})
+ assert.equal(rows.length,2)
+ assert.equal(rows[0].phase,'failed')
+ assert.equal(rows[0].sidecarPresent,false)
+ assert.deepEqual(rows[1],expected.rows[0])
 })
 
 test('seats and stale active records count against the shared cap',async()=>{
