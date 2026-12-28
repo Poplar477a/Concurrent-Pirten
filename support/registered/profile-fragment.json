@@ -1,0 +1,12 @@
+{
+  "dependencies": {
+    "dsh-pirten-workspaces-v2614": "file:../../plugins/dsh-pirten-native"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "dsh-pirten-workspaces-v2614"
+      ]
+    }
+  }
+}

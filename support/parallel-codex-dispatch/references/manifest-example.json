@@ -1,0 +1,27 @@
+[
+  {
+    "slot": "pilot-a",
+    "effort": "high",
+    "estimated_turns": 30,
+    "owned_files": [
+      "core/utils/header_sanitizer.py",
+      "tests/test_header_sanitizer_pilot_a.py",
+      "docs/v4/notes/pilot-a-header-sanitizer.md"
+    ],
+    "handoff": "# HANDOFF-pilot-a\n\n## Exclusive Ownership\n- `core/utils/header_sanitizer.py`\n- `tests/test_header_sanitizer_pilot_a.py`\n- `docs/v4/notes/pilot-a-header-sanitizer.md`\n\n## Constraints\n- Do NOT modify frozen interfaces (`core/providers/base.py`, `core/models/*`, `ProviderRegistry`, REST API v1).\n- Do NOT commit `HANDOFF-pilot-a.md`.\n- In tests, use explicit placeholders (`example-token`, `placeholder`, `<your-token>`) or `os.getenv(...)` for auth header values.\n",
+    "prompt": "工作节奏约定（防单会话撞顶）：\n1. 每个会话尽量聚焦完成一个可独立验证的子任务，将助手轮次控制在 18~80 轮内；不允许开子代理。\n2. 接近 60~75 轮或上下文较大时，不要继续硬撑或触发压缩，先跑完当前验证，再在工作区写好 HANDOFF-pilot-a.md（当前进度、已改文件、验证结果、下一步清单），提醒我新开会话接着做。\n3. 必须阅读 HANDOFF-pilot-a.md\n\n【槽位 pilot-a：HTTP 鉴权请求头与嵌套字典日志脱敏器】\n专属文件范围（仅允许新增/修改以下文件，严禁提交 HANDOFF-pilot-a.md）：\n- `core/utils/header_sanitizer.py`\n- `tests/test_header_sanitizer_pilot_a.py`\n- `docs/v4/notes/pilot-a-header-sanitizer.md`\n\n目标与验收要求：\n1. 先只读查阅 `HANDOFF-pilot-a.md` 与 `core/utils/` 现有日志/脱敏工具契约，确认不触碰任何冻结接口。\n2. 在 `core/utils/header_sanitizer.py` 实现大小写不敏感、支持嵌套字典/列表与深度上限保护的请求头红线清洗工具（覆盖 `Authorization`、`Proxy-Authorization`、`X-API-Key`、`access_token`、`refresh_token`、`client_secret`），确保 Python 3.11+ 类型注解、docstring 与确定性异常边界完备。\n3. 编写充分的离线单元测试 `tests/test_header_sanitizer_pilot_a.py`（覆盖大小写变体、嵌套载荷、循环引用/超深保护、空值与非字符串键）；测试样例中对鉴权字段值统一使用明确占位符（如 `placeholder`、`example-token`、`<your-token>`）或通过 `os.getenv(...)` 读取，禁止写入自定义高熵或伪造密钥字面量。\n4. 每开始新子步骤前运行 `python3 /opt/pirten-runtime/check_calls.py`，达到 `API_CALLS >= 65` 立即收尾。\n5. 运行 `python3 -m pytest -q tests/test_header_sanitizer_pilot_a.py` 全绿后，将设计与验证结论简要写入 `docs/v4/notes/pilot-a-header-sanitizer.md`，检查 `git status --short` 仅含专属文件后执行 `git add` 与 `git commit`。"
+  },
+  {
+    "slot": "pilot-b",
+    "effort": "high",
+    "estimated_turns": 35,
+    "owned_files": [
+      "core/utils/path_guard.py",
+      "tests/test_path_guard_pilot_b.py",
+      "docs/v4/notes/pilot-b-path-guard.md"
+    ],
+    "handoff": "# HANDOFF-pilot-b\n\n## Exclusive Ownership\n- `core/utils/path_guard.py`\n- `tests/test_path_guard_pilot_b.py`\n- `docs/v4/notes/pilot-b-path-guard.md`\n\n## Constraints\n- Do NOT modify files outside exclusive ownership.\n- Do NOT commit `HANDOFF-pilot-b.md`.\n",
+    "prompt": "工作节奏约定（防单会话撞顶）：\n1. 每个会话尽量聚焦完成一个可独立验证的子任务，将助手轮次控制在 18~80 轮内；不允许开子代理。\n2. 接近 60~75 轮或上下文较大时，不要继续硬撑或触发压缩，先跑完当前验证，再在工作区写好 HANDOFF-pilot-b.md（当前进度、已改文件、验证结果、下一步清单），提醒我新开会话接着做。\n3. 必须阅读 HANDOFF-pilot-b.md\n\n【槽位 pilot-b：归档路径穿越、符号链接逃逸与超长文件名守卫】\n专属文件范围（仅允许新增/修改以下文件，严禁提交 HANDOFF-pilot-b.md）：\n- `core/utils/path_guard.py`\n- `tests/test_path_guard_pilot_b.py`\n- `docs/v4/notes/pilot-b-path-guard.md`\n\n目标与验收要求：\n1. 先只读查阅 `HANDOFF-pilot-b.md` 与 `core/utils/` 现有路径处理契约，确认零破坏向后兼容。\n2. 在 `core/utils/path_guard.py` 完善路径安全校验：拦截 `..` 相对穿越、绝对路径逃逸、符号链接越界、`NUL` 字节注入、以及 UTF-8 字节长度超 `255` 字节（Linux NAME_MAX）路径组件，抛出明确自定义异常并记录结构化脱敏日志。\n3. 编写充分的离线单元测试 `tests/test_path_guard_pilot_b.py`（覆盖合法嵌套路径、Windows/POSIX 分隔符混合、符号链接逃逸、超长多字节中文文件名、不存在目录边界），确保无外网依赖。\n4. 每开始新子步骤前运行 `python3 /opt/pirten-runtime/check_calls.py`（达到 `API_CALLS >= 65` 立即收尾），运行 `python3 -m pytest -q tests/test_path_guard_pilot_b.py` 全绿后写入 `docs/v4/notes/pilot-b-path-guard.md`，核对 `git status --short` 仅含专属文件并执行 `git add` 与 `git commit`（严禁提交 `HANDOFF-pilot-b.md`）。",
+    "turn2_prompt": "请复查刚刚提交的变更：核对边界用例覆盖率、确认无多余未跟踪文件或 `HANDOFF-pilot-b.md` 被误提交、复跑 `python3 -m pytest -q tests/test_path_guard_pilot_b.py` 并在 `HANDOFF-pilot-b.md` 中更新最终验证结论（不提交 HANDOFF 文件）。"
+  }
+]
