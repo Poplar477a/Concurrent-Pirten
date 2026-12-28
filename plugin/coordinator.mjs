@@ -15,7 +15,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {wave,compile,digest,start,status,bindAccount,registered} from './core.mjs'
 import {savePlan,loadPlan,inspect,docker,vault,catalog,input} from './isolation.mjs'
-import {collectAudited,runAcceptance} from './acceptance.mjs'
+import {collectAudited,runAcceptance,verifyPythonCandidate} from './acceptance.mjs'
 import {dispatchInquiry,stagedPlugin} from './parallel-intent.mjs'
 import {requestIntent,stageDecision} from './intent.mjs'
 import {launchSource,readSync,showSync} from './source-job.mjs'
@@ -385,11 +385,15 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  const s=await summary(r)
  if(mode==='inspect'&&!s.recovery)return {...s,dispatched:false,next:'当前没有可恢复的响应流中断'}
  const plan=await verifiedPlan(r)
- const selected=selection(r,s,plan)
+ const selected=selection(r,s,plan,ctx[external]?.manual)
  const {accepted,failed,key,pending,files}=selected
  const drafts={}
  for(const [i,t] of pending.entries()){
-   if(selected.drafts.includes(t.slot))drafts['task'+(i+1)]=await draftProof(r,t,s.jobs.find(m=>m.slot===t.slot),unsafe)
+   if(selected.drafts.includes(t.slot)){
+     const ref=await draftProof(r,t,s.jobs.find(m=>m.slot===t.slot),unsafe)
+     if(ctx[external]?.manual&&ref.proof!==ctx[external].manual.proofs[t.slot])stale()
+     drafts['task'+(i+1)]=ref
+   }
  }
  const tasks=pending.map(t=>{
    const suffix='\n'+taskRules
@@ -428,9 +432,10 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  if(!r.published&&accepted.length){
    const {next,bundle}=await combineAudited(r,s,true)
    if(bundle.length!==accepted.length||bundle.some(t=>!accepted.includes(t.slot)))fail('AUDIT_MISMATCH','部分成果清单不匹配')
-   const tests=await verifyTrial(r,next,bundle)
+   const manual=ctx[external]?.manual
+   const tests=manual?await verifyPythonCandidate(next,manual.root,bundle.length):await verifyTrial(r,next,bundle)
    checkRecoveryRequest(authority,r,selected,policy(),plan,current())
-   if(selection(r,await summary(r),await verifiedPlan(r)).key!==key)stale()
+   if(selection(r,await summary(r),await verifiedPlan(r),manual).key!==key)stale()
    if(r.kit)next.kit=r.kit
    r.partial={key,count:accepted.length,failed,head:next.head,tests}
    r.published=true;r.next=next
@@ -845,6 +850,38 @@ export async function externalRecovery(prefix,approval){
  return dispatch({workspace:r.workspace,session:r.session,action:'recover',maintenance:id,turn:r.dispatchedTurn,
    request:approval?.intent||'',args:{mode:approval?'resume':'inspect'},[external]:{id,approval}})
 }
+// An explicit operator inspection can authorize a single follow-up to a
+// first repair. Automatic recovery still refuses all repair chains.
+async function manualProof(r,dir,plan,s){
+ const check=ok=>{if(!ok)fail('RECOVERY_SCOPE','二次中断的接手凭证或未启动记录不一致')}
+ const parents=fs.readdirSync(dir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n)).map(n=>read(join(dir,n))).filter(t=>t.id===r.repairOf)
+ check(parents.length===1)
+ const parent=parents[0],link=parent.successor
+ check(!parent.repairOf&&parent.workspace===r.workspace&&parent.published&&parent.next.head===r.head&&
+   link?.session===r.session&&r.session===hash('next:'+parent.session+':'+parent.id+':'+link.turn+(link.baseline?':'+link.baseline:''))&&
+   (!link.baseline||link.baseline===r.head)&&r.repairedItems.length===plan.w.tasks.length)
+ const before=await verifiedPlan(parent)
+ check(before.scope.account===plan.scope.account&&before.scope.provider===plan.scope.provider&&
+   new Set(r.repairedItems).size===plan.w.tasks.length&&plan.w.tasks.every((t,i)=>{
+     const prev=before.w.tasks.find(j=>j.slot==='task'+r.repairedItems[i])
+     return prev&&JSON.stringify(prev.owned_files)===JSON.stringify(t.owned_files)&&prev.acceptance===t.acceptance
+   }))
+ const root=plan.w.tasks[0].owned_files[0].split('/')[0]
+ check(/^[a-zA-Z0-9_][\w-]*$/.test(root))
+ const path=join(state,r.id),out=read(join(path,'outcome.json'))
+ const unstarted=s.jobs.filter(m=>m.notStarted).map(m=>m.slot)
+ check(out.status==='needs_review'&&out.pause?.reason==='audit_review'&&out.results.length===s.jobs.length-unstarted.length&&
+   out.started?.executing===out.results.length&&out.started.prepared===out.results.length&&
+   new Set(out.results.map(x=>x.slot)).size===out.results.length&&
+   out.results.every(x=>s.jobs.some(j=>j.slot===x.slot&&!j.notStarted&&j.exit===x.exit))&&
+   unstarted.every(slot=>!fs.readdirSync(path).some(n=>n.startsWith(slot+'.'))))
+ const manual={batch:r.id,root,unstarted,proofs:{}}
+ const selected=selection(r,s,plan,manual)
+ for(const t of selected.pending.filter(t=>selected.drafts.includes(t.slot))){
+   manual.proofs[t.slot]=(await draftProof(r,t,s.jobs.find(m=>m.slot===t.slot),unsafe)).proof
+ }
+ return manual
+}
 async function inspectSealed(ctx,dir,file){
  const {id,approval}=ctx[external],r=read(file)
  if(r.id!==id||r.session!==ctx.session||r.workspace!==ctx.workspace||r.project!=='zone-'+ctx.session.slice(0,28)||
@@ -880,14 +917,15 @@ async function inspectSealed(ctx,dir,file){
    }
    return {...report,blocked:'ALREADY_ASSIGNED'}
  }
- if(s.status!=='needs_review'||r.review||r.test||r.ramp||r.repairOf||s.transportHold){
+ if(s.status!=='needs_review'||r.review||r.test||r.ramp||s.transportHold){
    if(approval)fail('RECOVERY_BLOCKED','本批次不具备补救条件')
    return {...report,blocked:s.transportHold?'TRANSPORT_HOLD':'REVIEW_REQUIRED'}
  }
  const active=policy()
  let selectionView
  try{
-   const selected=selection(r,s,plan)
+   if(r.repairOf)ctx[external].manual=await manualProof(r,dir,plan,s)
+   const selected=selection(r,s,plan,ctx[external]?.manual)
    const tip=read(join(dir,'baseline.json'))
    if(tip.head!==(r.published?r.next.head:r.head))stale()
    if(active.account!==plan.scope.account||active.provider!==plan.scope.provider)fail('ACCOUNT_CHANGED','账号或接口变化')
@@ -900,7 +938,7 @@ async function inspectSealed(ctx,dir,file){
    return {...report,blocked:e.code||'RECOVERY_BLOCKED'}
  }
  const validUntil=approval?.validUntil??Date.now()+600000
- const receipt=hash(JSON.stringify([id,r.workspace,r.session,selectionView.key,active.rev,report,validUntil]))
+ const receipt=hash(JSON.stringify([id,r.workspace,r.session,selectionView.key,active.rev,report,validUntil,ctx[external].manual]))
  if(!approval)return {...report,receipt,validUntil,itemsToResume:selectionView.failed}
  if(approval.intent!==resumeLabel||approval.receipt!==receipt||!Number.isSafeInteger(validUntil)||
     validUntil<Date.now()||validUntil>Date.now()+600000)fail('STALE_RECOVERY','补救凭证失效，请重新检查')

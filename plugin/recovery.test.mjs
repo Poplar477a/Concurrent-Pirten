@@ -66,6 +66,25 @@ test('interrupted edits require bounded ownership and actual worker assessment',
  for(const [name,data] of [['src/foo.rs','changed'],['../other','changed'],['src/other.rs','fn foo() {}']])
     await assert.rejects(read(name,data,{proof}),{code:'DRAFT_MISMATCH'})
 })
+test('manual recovery binds a verified first repair and explicit unstarted slots',async()=>{
+ const s=fixture(),d=s.jobs[6]
+ Object.assign(d,{dirtyCount:1,uncommitted:true,completion:{source:'worker',state:'continue'}})
+ d.flags.push('dirty')
+ s.jobs[19]={slot:'task20',notStarted:true}
+ const record={...r,maa:false,repairOf:'base',previousJob:'base',repairedItems:[1,2]}
+ const checked={scope:{...plan.scope,repairOf:'base',repairedItems:[1,2]},w:{tasks:plan.w.tasks.map(t=>({...t,owned_files:['pkg/tests/test_'+t.slot+'.py']}))}}
+ const receipt={batch:r.id,root:'pkg',unstarted:['task20']}
+ assert.throws(()=>selection(record,s,checked))
+ assert.deepEqual(selection(record,s,checked,receipt).failed,['task7','task20'])
+ for(const changes of [{root:'other'},{unstarted:[]},{batch:'other'}])assert.throws(()=>selection(record,s,checked,{...receipt,...changes}))
+ s.jobs[19].running=true
+ assert.throws(()=>selection(record,s,checked,receipt))
+ const ref={batch:'a'.repeat(64),slot:'task1',count:1,allowNew:true}
+ const snapshot=base=>snapshotDraft(ref,['pkg/src/a.py'],()=>base,unsafe,()=>'x=1')
+ ref.proof=(await snapshot(null)).proof
+ await snapshot(null)
+ await assert.rejects(snapshot(r.head))
+})
 test('preflight rejects trivial goals before standard instructions are appended',()=>{
  const task={task:'仅查看版本确认程序安装完成',files:['src/a.rs'],acceptance:'运行离线测试验证输出正确'}
  assert.throws(()=>preflight({project:'demo'},{tasks:[task]},'继续推进项目',32,planTasks),{code:'SHORT_TASK'})

@@ -64,6 +64,30 @@ names=sorted(os.listdir('.'))
 print(json.dumps(dict(node=run(['node','--test','--test-concurrency=4'],[f for f in names if f.endswith('.test.mjs')]),
     python=run(['python3','-B','-m','unittest'],[f for f in names if f.startswith('test_') and f.endswith('.py')]))))
 `
+export async function verifyPythonCandidate(next,root,count){
+ const check=ok=>{if(!ok)fail('RECOVERY_TEST_FAILED','候选版本联合测试未通过或无法核验，未推进基线')}
+ check(/^[a-zA-Z0-9_][\w-]*$/.test(root)&&/^\/audit\/[a-f0-9]{64}\/mix-[a-f0-9]{24}$/.test(next.source)&&/^[a-f0-9]{40}$/.test(next.head))
+ const v=await inspect(vault)
+ const git=(...args)=>docker('exec',v,'git','-C',next.source,...args)
+ check(await git('rev-parse','HEAD')===next.head&&!(await git('status','--porcelain')))
+ const tree=(await git('ls-tree','-rz',next.head,'--',root)).split('\0').filter(Boolean)
+ check(tree.length>0&&tree.every(row=>/^100(?:644|755) blob [a-f0-9]{40}\t[\w.-]+(?:\/[\w.-]+)*$/.test(row)))
+ const owner=randomBytes(32).toString('hex'),slot='acceptance'
+ const cid=await create(location(owner,slot).name,owner,'bridge')
+ try{
+   await docker('update','--memory','1g','--memory-swap','1g','--cpus','2',cid)
+   await pipe(['exec',v,'git','-C',next.source,'archive','--format=tar',next.head,'--',root],
+     ['exec','-i',cid,'tar','-C','/workspace','--no-same-owner','-xf','-'])
+   await docker('exec',cid,'chmod','755','/workspace')
+   const driver="import subprocess as sp,sys,re,json\np=sp.run(['python3','-B','-m','unittest','discover','-s',sys.argv[1]+'/tests'],timeout=85,capture_output=True)\nm=re.search(rb'Ran (\\d+) tests? in [^\\n]+\\s+OK\\s*$',p.stderr)\nprint(json.dumps(int(m[1]) if p.returncode==0 and m else 0))"
+   const n=Number(await docker('exec','--user','65534:65534','-e','TMPDIR=/tmp','-w','/workspace',cid,'python3','-I','-B','-c',driver,root))
+   check(Number.isSafeInteger(n)&&n>=count)
+   return {ok:true,combined:n,revision:next.head,runner:'unittest'}
+ }finally{
+   await docker('stop','-t','2',cid)
+   await removeVerified(cid,owner,slot)
+ }
+}
 export async function runAcceptance(next,entries){
  if(!/^\/audit\/[a-f0-9]{64}\/(?:combined|mix-[a-f0-9]{24})$/.test(next.source)||!/^[a-f0-9]{40}$/.test(next.head))
    fail('INVALID_RECEIPT','无法验证合并快照')

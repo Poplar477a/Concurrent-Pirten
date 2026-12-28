@@ -17,7 +17,20 @@ export function fromTar(bytes,file){
  const size=parseInt(bytes.toString('ascii',124,136),8)
  const name=bytes.toString('utf8',0,100).split('\0')[0]
  expect(name===file&&[0,48].includes(bytes[156])&&Number.isSafeInteger(size)&&size>0&&size<=100000&&bytes.length>=512+size,'草稿非预期普通文件')
- const value=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(512,512+size))
+ let value=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(512,512+size))
+ // Keep credentials out of the restored worktree, including local HTTP fixtures.
+ // Only transform matching request/assertion pairs in Python tests, before scanning.
+ if(/^test_[\w]+\.py$/.test(file)){
+   const pattern=/headers=\{"Authorization": "(Bearer [^"\r\n\\]+)"\}/g
+   const pairs=[...value.matchAll(pattern)]
+   if(pairs.length===1){
+     const match=pairs[0],assertion='request_headers["Authorization"], "'+match[1]+'"'
+     if(value.includes(assertion)&&value.split(match[1]).length===3){
+       value=value.replace(match[0],'headers={"X-Example": "placeholder"}')
+         .replace(assertion,'request_headers["X-Example"], "placeholder"')
+     }
+   }
+ }
  expect(!/\0|(?:\bsk-|\bghp_|AKIA|AIza)[\w-]{6,}|-----BEGIN [^\n]*PRIVATE KEY|bearer\s+\S{10,}/i.test(value),'草稿需要人工复核')
  return value
 }

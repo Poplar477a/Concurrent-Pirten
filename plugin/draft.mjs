@@ -17,7 +17,7 @@ export async function snapshotDraft(ref,owned,base,unsafe,fetch=draftOf){
    const data=await fetch(ref.batch,ref.slot,name,dir)
    check(!unsafe.test(data)&&!data.includes('\0'))
    const original=await base(name)
-   check(/^[a-f0-9]{40}$/.test(original))
+   check(original===null&&ref.allowNew===true||/^[a-f0-9]{40}$/.test(original))
    const blob=createHash('sha1').update('blob '+Buffer.byteLength(data)+'\0').update(data).digest('hex')
    if(blob!==original)changed++
    files.push({name,original,sha:hash(data),data})
@@ -29,9 +29,10 @@ export async function snapshotDraft(ref,owned,base,unsafe,fetch=draftOf){
 }
 export async function draftProof(r,t,metric,unsafe){
  const v=await inspect(vault)
- const ref={batch:r.id,slot:t.slot,count:metric.dirtyCount}
+ const ref={batch:r.id,slot:t.slot,count:metric.dirtyCount,allowNew:true}
  const {proof}=await snapshotDraft(ref,t.owned_files,async name=>{
    const row=await docker('exec',v,'git','--no-replace-objects','-C','/workspace/'+r.project,'ls-tree',r.head,'--',name)
+   if(row==='')return null
    check(/^100644 blob [a-f0-9]{40}\t/.test(row)&&row.split('\t')[1]===name)
    return row.slice(12,52)
  },unsafe)
@@ -43,14 +44,26 @@ wt=Path.cwd()
 records=json.load(sys.stdin)
 for entry in records:
     p=wt/entry['name']
-    assert p.resolve()==p and p.is_relative_to(wt) and p.is_file() and p.stat().st_nlink==1
-    oid=sp.check_output(['git','hash-object','--no-filters','--',entry['name']],text=True).strip()
-    assert oid==entry['original'] and hashlib.sha256(entry['data'].encode()).hexdigest()==entry['sha']
+    assert p.resolve()==p and p.is_relative_to(wt) and not p.is_symlink()
+    if entry['original'] is None:
+        assert not p.exists() and not sp.check_output(['git','ls-tree','HEAD','--',entry['name']])
+    else:
+        assert p.is_file() and p.stat().st_nlink==1
+        assert sp.check_output(['git','hash-object','--no-filters','--',entry['name']],text=True).strip()==entry['original']
+    assert hashlib.sha256(entry['data'].encode()).hexdigest()==entry['sha']
 for entry in records:
-    (wt/entry['name']).write_bytes(entry['data'].encode())
+    p=wt/entry['name']
+    p.parent.mkdir(parents=True,exist_ok=True)
+    with p.open('xb' if entry['original'] is None else 'wb') as f:
+        f.write(entry['data'].encode())
 print('restored')`
 export async function restoreDraft(ref,owned,cid,dir,unsafe){
  check(/^[a-f0-9]{64}$/.test(ref.proof))
- const {files}=await snapshotDraft(ref,owned,name=>docker('exec',cid,'git','-C',dir,'rev-parse','HEAD:'+name),unsafe)
+ const {files}=await snapshotDraft(ref,owned,async name=>{
+   const row=await docker('exec',cid,'git','-C',dir,'ls-tree','HEAD','--',name)
+   if(!row)return null
+   check(/^100644 blob [a-f0-9]{40}\t/.test(row)&&row.split('\t')[1]===name)
+   return row.slice(12,52)
+ },unsafe)
  check((await input(['exec','-i','-w',dir,cid,'python3','-I','-B','-c',restore],JSON.stringify(files))).trim()==='restored')
 }

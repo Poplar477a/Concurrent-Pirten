@@ -3,6 +3,18 @@ import assert from 'node:assert/strict'
 import {continueIntent,nextJobs,fromTar} from './inherit.mjs'
 import {stress,checkSize} from './stress.mjs'
 import {authorize,planTasks} from './coordinator.mjs'
+test('only paired Python HTTP fixtures are anonymized before restoring',()=>{
+ const name='test_client.py',sample='Bearer '+'example-token'
+ const line='headers={"Authorization": "'+sample+'"}\nassertEqual(request_headers["Authorization"], "'+sample+'")'
+ const tar=data=>{
+   const buf=Buffer.alloc(1024)
+   buf.write(name);buf.write(data.length.toString(8),124);buf.write(data,512)
+   return buf
+ }
+ const sanitized=fromTar(tar(line),name)
+ assert.ok(!sanitized.includes(sample)&&sanitized.includes('X-Example'))
+ assert.throws(()=>fromTar(tar(line.split('\n')[0]),name))
+})
 test('require explicit continuation and a new session',()=>{
  const text='现在正式执行白鹭插件第二轮 32 并发压测。请启动新会话接续上一批。'
  assert.ok(continueIntent(text))
