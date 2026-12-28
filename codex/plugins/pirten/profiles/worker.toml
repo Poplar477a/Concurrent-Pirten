@@ -1,0 +1,23 @@
+model = "gpt-6.3-astra"
+model_provider = "pirten"
+model_reasoning_effort = "high"
+model_auto_compact_token_limit = 240000
+approval_policy = "never"
+tool_output_token_limit = 3000
+
+[model_providers.pirten]
+name = "Pirten"
+base_url = "https://free.pirten.com/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+env_key = "PIRTEN_API_KEY"
+request_max_retries = 0
+stream_max_retries = 0
+
+[shell_environment_policy]
+inherit = "all"
+exclude = ["PIRTEN_API_KEY"]
+[agents]
+max_threads = 1
+max_depth = 1

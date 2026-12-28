@@ -1,0 +1,7 @@
+{
+  "parallel": 2,
+  "tasks": [
+    {"task":"实现四分类概率向量校验并提供可定位的异常信息","files":["validation.py","test_validation.py"],"acceptance":"运行 python -m unittest test_validation 测试长度、负值、非有限数值和有效向量"},
+    {"task":"实现四分类标签的混淆矩阵统计并处理非法标签","files":["matrix.py","test_matrix.py"],"acceptance":"运行 python -m unittest test_matrix 测试空输入、非法标签和行列顺序"}
+  ]
+}

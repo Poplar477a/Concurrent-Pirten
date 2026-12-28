@@ -1,0 +1,17 @@
+{
+  "name": "pirten-local",
+  "plugins": [
+    {
+      "name": "pirten",
+      "source": {
+        "source": "local",
+        "path": "./plugins/pirten"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

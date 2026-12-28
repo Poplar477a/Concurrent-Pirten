@@ -1,0 +1,5 @@
+{
+  "mode": "docker",
+  "limit": 2,
+  "image": "sha256:c661e45652267576b373c3af91daa5a28dfec5fd7c9d3b503e50c42383b15717"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "pirten",
+  "version": "1.0.0",
+  "description": "Codex 协调 Pirten 隔离或本机开发、Git 审计和交接",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Pirten · Codex",
+    "shortDescription": "Docker 与本机双模式 Git 开发调度"
+  }
+}
