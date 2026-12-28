@@ -45,6 +45,9 @@ details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1
 <div id="capacity"><div class="line"><span id="pulse">正在连接</span><b id="activeCount">运行 —</b><span id="used">占用 —</span><span id="waiting">等待 —</span></div><div class="line"><label for="limit">全局并发上限</label><select id="limit" disabled></select><button id="apply" disabled>更新上限</button></div><small id="message" role="status">上限对所有对话生效。降档不打断正在执行的任务。</small></div>
 <section id="transport" hidden><div class="split"><h2>新派发已暂停</h2><button id="releaseTransport" type="button">核对后解除暂停</button></div><p id="transportMessage"></p></section>
 <div id="error" role="alert"></div><section id="rollup" hidden><div class="split"><h2>分阶段派发</h2><span class="badge" id="rollState"></span></div><p id="rollSummary"></p><small id="rollTests"></small></section><div class="grid" id="summary"></div>
+<section id="remedy"><div class="split"><div><h2>封存任务补救</h2><small>核对原批次、交接和接手记录。检查不调用模型。</small></div><button type="button" id="inspectRemedy">检查本批次</button></div>
+<p id="remedyMessage" role="status"></p><div id="remedyRows"></div>
+<button type="button" id="resumeRemedy" hidden>继续执行已核实的未完成开发任务</button></section>
 <section id="parallelGroups" hidden><div class="split"><h2>并发分组</h2><small id="parallelCount"></small></div><div id="parallelCards"></div></section>
 <section><div class="split"><div class="line"><h2 id="project">槽位详情</h2><span class="badge" id="state">加载中</span></div><small id="meta"></small></div><div id="rows">正在读取隔离区统计…</div></section>
 <section id="preparing" hidden><h2>MAA 源码与构建工具</h2><div id="sources"></div></section>

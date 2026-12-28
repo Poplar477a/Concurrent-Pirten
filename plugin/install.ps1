@@ -21,11 +21,11 @@ if(!$Uninstall){
  if((Test-Path -LiteralPath $dest) -and !(Test-Path -LiteralPath "$dest/.managed")){throw 'Unmanaged plugin folder'}
  New-Item -ItemType Directory -Path $dest -Force | Out-Null
  New-Item -ItemType File -Path "$dest/.managed" -Force | Out-Null
- $modules=Join-Path $HOME '.dsh/profiles/desktop/node_modules/dsh-pirten-workspaces-v291'
+ $modules=Join-Path $HOME '.dsh/profiles/desktop/node_modules/dsh-pirten-workspaces-v292'
  if((Test-Path -LiteralPath $modules) -and !(Test-Path -LiteralPath "$modules/.managed")){throw 'Unmanaged module'}
  New-Item -ItemType Directory -Path $modules -Force|Out-Null
  New-Item -ItemType File -Path "$modules/.managed" -Force|Out-Null
- foreach($name in 'native.mjs','transport.mjs','safety.mjs','zone.py','combine.py','coordinator.mjs','draft.mjs','recovery.mjs','rust-acceptance.mjs','baseline.mjs','baseline.py','continuity.mjs','handoff.mjs','verification.mjs','mediation.mjs','project-inspect.py','lifecycle.mjs','selfcheck.mjs','inherit.mjs','inherit.py','unstarted.mjs','stress.mjs','accounts.mjs','protect-profile.ps1','source-sync.mjs','source-sync.py','public_source.py','source-job.mjs','intent.mjs','ramp.mjs','parallel-intent.mjs','acceptance.mjs','supervision.mjs','bindings.mjs','toolchain.mjs','instructions.mjs','guard.mjs','dispatch-rules.md','core.mjs','worker.mjs','limits.mjs','isolation.mjs','isolated-run.ps1','slot.sh','budget.py','prepare.py','worker-AGENTS.md','worker-SKILL.md','second-pass.py','probe.py','session_metrics.py','package.json','dashboard.mjs','dashboard.html','view.js','open-dashboard.ps1'){
+ foreach($name in 'native.mjs','remedy.mjs','transport.mjs','safety.mjs','zone.py','combine.py','coordinator.mjs','draft.mjs','recovery.mjs','rust-acceptance.mjs','baseline.mjs','baseline.py','continuity.mjs','handoff.mjs','verification.mjs','mediation.mjs','project-inspect.py','lifecycle.mjs','selfcheck.mjs','inherit.mjs','inherit.py','unstarted.mjs','stress.mjs','accounts.mjs','protect-profile.ps1','source-sync.mjs','source-sync.py','public_source.py','source-job.mjs','intent.mjs','ramp.mjs','parallel-intent.mjs','acceptance.mjs','supervision.mjs','bindings.mjs','toolchain.mjs','instructions.mjs','guard.mjs','dispatch-rules.md','core.mjs','worker.mjs','limits.mjs','isolation.mjs','isolated-run.ps1','slot.sh','budget.py','prepare.py','worker-AGENTS.md','worker-SKILL.md','second-pass.py','probe.py','session_metrics.py','package.json','dashboard.mjs','dashboard.html','view.js','open-dashboard.ps1'){
    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $dest -Force
  }
  $lib=Join-Path $dest 'node_modules'
@@ -46,12 +46,12 @@ if(!$Uninstall){
  }finally{Pop-Location}
  $manifest=Join-Path $HOME '.dsh/profiles/desktop/package.json'
  $doc=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
- if(!$doc.dependencies['dsh-pirten-workspaces-v291']){
-   $old=@('dsh-pirten-native','dsh-pirten-workspaces','dsh-pirten-workspaces-v21','dsh-pirten-workspaces-v211','dsh-pirten-workspaces-v22','dsh-pirten-workspaces-v23','dsh-pirten-workspaces-v24','dsh-pirten-workspaces-v25','dsh-pirten-workspaces-v251','dsh-pirten-workspaces-v26','dsh-pirten-workspaces-v261','dsh-pirten-workspaces-v262','dsh-pirten-workspaces-v263','dsh-pirten-workspaces-v264','dsh-pirten-workspaces-v265','dsh-pirten-workspaces-v266','dsh-pirten-workspaces-v267','dsh-pirten-workspaces-v268','dsh-pirten-workspaces-v269','dsh-pirten-workspaces-v2610','dsh-pirten-workspaces-v2611','dsh-pirten-workspaces-v2612','dsh-pirten-workspaces-v2613','dsh-pirten-workspaces-v2614','dsh-pirten-workspaces-v2615','dsh-pirten-workspaces-v270','dsh-pirten-workspaces-v280','dsh-pirten-workspaces-v290') | Where-Object {$doc.dependencies[$_] -eq 'file:../../plugins/dsh-pirten-native'}
+ if(!$doc.dependencies['dsh-pirten-workspaces-v292']){
+   $old=@('dsh-pirten-native','dsh-pirten-workspaces','dsh-pirten-workspaces-v21','dsh-pirten-workspaces-v211','dsh-pirten-workspaces-v22','dsh-pirten-workspaces-v23','dsh-pirten-workspaces-v24','dsh-pirten-workspaces-v25','dsh-pirten-workspaces-v251','dsh-pirten-workspaces-v26','dsh-pirten-workspaces-v261','dsh-pirten-workspaces-v262','dsh-pirten-workspaces-v263','dsh-pirten-workspaces-v264','dsh-pirten-workspaces-v265','dsh-pirten-workspaces-v266','dsh-pirten-workspaces-v267','dsh-pirten-workspaces-v268','dsh-pirten-workspaces-v269','dsh-pirten-workspaces-v2610','dsh-pirten-workspaces-v2611','dsh-pirten-workspaces-v2612','dsh-pirten-workspaces-v2613','dsh-pirten-workspaces-v2614','dsh-pirten-workspaces-v2615','dsh-pirten-workspaces-v270','dsh-pirten-workspaces-v280','dsh-pirten-workspaces-v290','dsh-pirten-workspaces-v291') | Where-Object {$doc.dependencies[$_] -eq 'file:../../plugins/dsh-pirten-native'}
    foreach($legacy in $old){$doc.dependencies.Remove($legacy)}
-   $doc.dependencies['dsh-pirten-workspaces-v291']='file:../../plugins/dsh-pirten-native'
+   $doc.dependencies['dsh-pirten-workspaces-v292']='file:../../plugins/dsh-pirten-native'
    if($doc.dsh.profile.bundles){
-     $doc.dsh.profile.bundles=@($doc.dsh.profile.bundles | ForEach-Object {if($_ -in $old){'dsh-pirten-workspaces-v291'}else{$_}} | Select-Object -Unique)
+     $doc.dsh.profile.bundles=@($doc.dsh.profile.bundles | ForEach-Object {if($_ -in $old){'dsh-pirten-workspaces-v292'}else{$_}} | Select-Object -Unique)
    }
    $stage=$manifest+'.'+[guid]::NewGuid()
    [IO.File]::WriteAllText($stage,($doc|ConvertTo-Json -Depth 40))

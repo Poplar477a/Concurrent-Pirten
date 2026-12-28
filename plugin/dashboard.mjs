@@ -1,3 +1,4 @@
+import {externalRecovery} from './coordinator.mjs'
 import {classifySlots,transportState,acknowledge} from './transport.mjs'
 import {policy,seats,updateLimit,levels,profiles,switchAccount} from './limits.mjs'
 import {bindingStats} from './bindings.mjs'
@@ -14,7 +15,9 @@ import {createHash} from 'node:crypto'
 import {compile,reviewSuffix,status,history,wave,project,leases,outcomeFor} from './core.mjs'
 
 const root=join(homedir(),'.dsh/state/pirten')
-const host='127.0.0.1:18732'
+const external=process.argv[1]===import.meta.filename&&process.argv[2]==='--remedy'
+const port=external?18734:18732
+const host='127.0.0.1:'+port
 const version=JSON.parse(fs.readFileSync(new URL('./package.json',import.meta.url))).version
 const cache=new Map()
 function memo(key,ttl,get){
@@ -71,6 +74,8 @@ async function taskList(batch){
  return plan.w.tasks.map(t=>({slot:t.slot,task:safeText(t.task),acceptance:safeText(t.acceptance),files:t.owned_files.map(safeText)}))
 }
 async function data(path){
+ const remedy=path.match(/^\/remedy\/([a-f0-9]{64})$/)
+ if(remedy)return externalRecovery(remedy[1])
  const old=path.match(/^\/past\/([a-f0-9]{64})$/)
  if(old)return {text:await historicPrompt(old[1]),kind:'历史首条用户指令'}
  const request=path.match(/^\/instruction\/([a-f0-9]{64})\/([a-z][a-z0-9_-]{0,31})$/)
@@ -139,8 +144,9 @@ export function dashboard(){
    if(req.headers.host!==host||
       (req.headers.origin&&req.headers.origin!=='http://'+host))return end(403)
    try{
-     if(req.method==='POST'&&['/limit','/account-import','/account-switch','/transport-release'].includes(req.url)){
-       const max=req.url==='/account-import'?262144:256
+     if(external&&req.method==='POST'&&req.url!=='/remedy')return end(403)
+     if(req.method==='POST'&&['/limit','/account-import','/account-switch','/transport-release','/remedy'].includes(req.url)){
+       const max=req.url==='/account-import'?262144:req.url==='/remedy'?512:256
        if(req.headers.origin!=='http://'+host||req.headers['x-pirten-view']!=='1'||
           req.headers['content-type']!=='application/json'||!(Number(req.headers['content-length'])<=max))return end(403)
        req.setEncoding('utf8')
@@ -149,7 +155,11 @@ export function dashboard(){
        let next
        try{
          const input=JSON.parse(body)
-         if(req.url==='/transport-release'){
+         if(req.url==='/remedy'){
+           if(!/^[a-f0-9]{64}$/.test(input.batch)||!input.receipt||!input.validUntil||!input.intent)return end(400)
+           const result=await externalRecovery(input.batch,input)
+           next={ok:result.ok,code:result.error?.code,dispatched:!!result.dispatched,jobs:result.jobs}
+         }else if(req.url==='/transport-release'){
            const p=policy()
            if(input.rev!==p.rev||seats().length)return end(409,'{}')
            next=acknowledge(root,p,input.revision)
@@ -184,7 +194,7 @@ export function dashboard(){
  web.on('error',e=>{if(e.code!=='EADDRINUSE')console.error('Pirten dashboard unavailable')})
  const tick=setInterval(publish,1000);tick.unref()
  web.once('close',()=>clearInterval(tick))
- web.listen(18732,'127.0.0.1')
+ web.listen(port,'127.0.0.1')
  return web
 }
 if(process.argv[1]&&import.meta.filename===process.argv[1])dashboard()

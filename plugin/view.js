@@ -174,9 +174,19 @@ async function refresh(force=false,snapshot=null){
      row.textContent=[date(p.at),p.requestedBuild?'取源与配置工具':'取源',p.revision,phase[p.stage],label[p.status],tools,p.error].filter(Boolean).join('　·　')
      return row
    }))
-   const id=$('picker').value
+   const matches=initialBatch?batches.filter(x=>x.id.startsWith(initialBatch)):[]
+   const id=matches.length===1?matches[0].id:$('picker').value
+   initialBatch=''
    const selected=batches.find(b=>b.id===id)
    let b=selected||batches[0]
+   if(remedyId!==b?.id){
+     remedyId=b?.id
+     recovery=null
+     $('remedyRows').replaceChildren()
+     $('remedyMessage').textContent=''
+     $('resumeRemedy').hidden=true
+   }
+   $('remedy').hidden=!b||b.legacy||b.state==='pending'
    const group=payload.groups?.find(g=>g.ids.includes(b?.id))
    $('rollup').hidden=!group
    if(group){
@@ -187,9 +197,10 @@ async function refresh(force=false,snapshot=null){
      $('rollTests').textContent=[group.ids.length+' 个批次',a.closed?'执行峰值 '+a.peak:'运行数按实时统计',a.collected?'合并 '+a.collected+' 项':'',t?'回归通过 '+t.passed+' / '+t.total+'，待办 '+t.todo:'',a.error||'',a.partial?'保留独立结果，未发布完整基线':'',a.published?'已更新隔离基线':''].filter(Boolean).join('　·　')
    }
    const options=[new Option('自动跟随最新批次',''),...batches.map(x=>new Option((x.layout?x.layout.groups+' 组并发 · ':x.progress?'第 '+x.progress.batch+' 批 · ':'')+x.project+' · '+date(x.start),x.id))]
-   if($('picker').length!==options.length||options.some((o,i)=>o.value!==$('picker').options[i]?.value)){
+   if(matches.length===1||$('picker').length!==options.length||options.some((o,i)=>o.value!==$('picker').options[i]?.value)){
      $('picker').replaceChildren(...options);$('picker').value=selected?.id||''
    }
+   if(matches.length===1&&!$('remedy').hidden)$('inspectRemedy').click()
    const catalog=force||Date.now()-lastCatalog>10000?workspaceList():null
    const hist=force||Date.now()-lastHistory>48000?historyChart():null
    if(hist)lastHistory=Date.now()
@@ -218,7 +229,63 @@ async function refresh(force=false,snapshot=null){
    if(again){again=false;refresh(true)}
  }
 }
-$('picker').onchange=()=>refresh(true)
+let initialBatch=/^#[0-9a-f]{6,64}$/.test(location.hash)?location.hash.slice(1):''
+if(location.port==='18734'){
+ document.querySelector('h1').textContent='封存任务补救'
+ $('profiles').style.display='none'
+ $('capacity').style.display='none'
+ $('releaseTransport').style.display='none'
+}
+let remedyId,recovery
+$('picker').onchange=()=>{
+ recovery=null
+ remedyId=undefined
+ $('resumeRemedy').hidden=true
+ refresh(true)
+}
+$('inspectRemedy').onclick=async()=>{
+ const id=remedyId
+ if(!id)return
+ recovery=null
+ $('resumeRemedy').hidden=true
+ $('inspectRemedy').disabled=true
+ $('remedyRows').replaceChildren()
+ $('remedyMessage').textContent='核对原始任务和后续工作区…'
+ try{
+   const result=await api('/remedy/'+id)
+   if(id!==remedyId)return
+   if(!result.ok)throw Error()
+   const next=result.successor
+   const taken=result.items.filter(t=>t.takenBy)
+   const count=taken.filter(t=>t.takeoverAudit==='verified').length
+   $('remedyMessage').textContent=next?'已有接手批次 '+next+'，已匹配 '+taken.length+' 项，其中 '+count+' 项通过 Git 审计。禁止重复派发。':
+     result.receipt?'允许接续的原任务为 '+result.itemsToResume.join('、')+'。请先核实没有重复操作和未处理的外部影响。':
+     '保留现场，暂不可接续。请检查交接、基线和派发状态。原因 '+result.blocked
+   for(const t of result.items){
+     const row=document.createElement('p')
+     const label={verified:'Git 通过',review:'待复核',pending:'尚无终态'}
+     row.textContent=[t.slot,(t.calls??'未知')+' 次',t.issue||label[t.gitAudit]||'待核实',
+       t.takenBy?'→ '+t.takenBy+' · '+(label[t.takeoverAudit]||'待核实'):''].filter(Boolean).join('　')
+     $('remedyRows').append(row)
+   }
+   if(result.receipt){
+     recovery={batch:id,receipt:result.receipt,validUntil:result.validUntil}
+     $('resumeRemedy').hidden=false
+   }
+ }catch{if(id===remedyId)$('remedyMessage').textContent='无法核实原任务。保留现场，不启动新任务。'}
+ finally{$('inspectRemedy').disabled=false}
+}
+$('resumeRemedy').onclick=async()=>{
+ const proof=recovery
+ if(!proof||proof.batch!==remedyId||!confirm('已核实未完成工作且允许使用额度？仅用新工作槽接续列出的任务，不向旧会话追加调用。'))return
+ recovery=null
+ $('resumeRemedy').hidden=true
+ try{
+   const r=await accountPost('/remedy',{...proof,intent:$('resumeRemedy').textContent})
+   if(proof.batch===remedyId)$('remedyMessage').textContent=r.dispatched?'已启动 '+r.jobs+' 项接续任务。':'未派发，重新检查当前批次。'+(r.code||'')
+ }catch{if(proof.batch===remedyId)$('remedyMessage').textContent='未确认启动结果，先刷新检查，禁止重复提交。'}
+ refresh(true)
+}
 $('refresh').onclick=()=>refresh(true)
 let timer,stream,lastBatch,lastData,current,dirtyLimit=false,saving=false
 let managing=false,chosen=null

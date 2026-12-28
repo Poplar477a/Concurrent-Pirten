@@ -821,6 +821,90 @@ async function handle(ctx,dir,file){
  r.id=id;r.dispatchedTurn=turn;r.requestHash=hash(request.trim());save(file,r)
  return {status:'queued',dispatched:true,parallel:w.parallel,layout,revision:r.head.slice(0,12),baselineAdvanced:!!ctx[verifiedBase]?.advanced,progress:r.progress,jobs:jobs.length,...(parents?{inherited:32,recovered:Object.values(parents).filter(t=>t.kind==='draft').length}:{}),channel:'pirten',model:'gpt-6.3-astra',effort:'high'}
 }
+// External maintenance resolves the exact original record. Never follow a stale
+// "resume" click into a successor, even if the successor has since failed.
+const external=Symbol('external-recovery')
+export const resumeLabel='继续执行已核实的未完成开发任务'
+export async function externalRecovery(prefix,approval){
+ if(typeof prefix!=='string'||!/^[a-f0-9]{6,64}$/.test(prefix))fail('INVALID_BATCH','请输入面板中的批次前缀')
+ const ids=fs.readdirSync(state).filter(n=>/^[a-f0-9]{64}$/.test(n)&&n.startsWith(prefix))
+ if(ids.length!==1)fail('AMBIGUOUS_BATCH','没有唯一匹配的已登记批次')
+ const id=ids[0],matches=[],root=join(state,'native')
+ for(const workspace of fs.readdirSync(root).filter(n=>/^[a-f0-9]{64}$/.test(n))){
+   const dir=join(root,workspace)
+   if(!fs.lstatSync(dir).isDirectory())continue
+   for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))){
+     const path=join(dir,name)
+     if(!fs.lstatSync(path).isFile())continue
+     const r=read(path)
+     if(r.id===id&&r.workspace===workspace&&name===r.session+'.json')matches.push(r)
+   }
+ }
+ if(matches.length!==1)fail('BINDING_MISMATCH','批次归属记录无法唯一核实')
+ const r=matches[0]
+ return dispatch({workspace:r.workspace,session:r.session,action:'recover',maintenance:id,turn:r.dispatchedTurn,
+   request:approval?.intent||'',args:{mode:approval?'resume':'inspect'},[external]:{id,approval}})
+}
+async function inspectSealed(ctx,dir,file){
+ const {id,approval}=ctx[external],r=read(file)
+ if(r.id!==id||r.session!==ctx.session||r.workspace!==ctx.workspace||r.project!=='zone-'+ctx.session.slice(0,28)||
+    r.dispatchedTurn!==ctx.turn||r.recycled)fail('BINDING_MISMATCH','原批次已变化')
+ const plan=await verifiedPlan(r),s=await summary(r)
+ const report={batch:id.slice(0,12),status:s.status,dispatched:false,items:s.jobs.map(m=>({
+    slot:m.slot,calls:m.calls,commitCount:m.commitCount,dirtyCount:m.dirtyCount,exit:m.exit,
+    sealed:!!m.sealed,gitAudit:m.gitAudit,completion:m.completion?.state,issue:m.error?.code,
+    streamFailure:m.streamFailure,toolsPending:m.pendingTools,toolsUnmatched:m.unmatchedTools
+ }))}
+ if(r.successor){
+   if(approval)fail('ALREADY_ASSIGNED','原任务已有接手批次，不再派发')
+   const {session,baseline,turn}=r.successor
+   if(!/^[a-f0-9]{64}$/.test(session)||session!==hash('next:'+r.session+':'+id+':'+turn+(baseline?':'+baseline:'')))fail('BINDING_MISMATCH','无法验证接手记录')
+   const child=read(join(dir,session+'.json'))
+   if(child.session!==session||child.workspace!==r.workspace||child.previousJob!==id||baseline&&baseline!==child.head||
+      !/^[a-f0-9]{64}$/.test(child.id))fail('BINDING_MISMATCH','接手工作区不符')
+   const next=await verifiedPlan(child)
+   report.successor=child.id.slice(0,12)
+   report.baseChanged=child.head!==r.head
+   if(child.repairOf===id){
+     for(const [i,n] of child.repairedItems.entries()){
+       const slot='task'+n,item=report.items.find(m=>m.slot===slot)
+       const before=plan.w.tasks.find(t=>t.slot===slot),after=next.w.tasks[i]
+       if(!item||!before||!after||item.takenBy||!before.owned_files.every(f=>after.owned_files.includes(f)))
+         fail('RECOVERY_SCOPE','接手清单与原文件范围不符')
+       const path=join(state,child.id,after.slot+'.final')
+       const m=fs.existsSync(path)?read(path).metrics:null
+       item.takenBy=after.slot
+       item.takeoverAudit=m?.gitAudit||'pending'
+     }
+   }
+   return {...report,blocked:'ALREADY_ASSIGNED'}
+ }
+ if(s.status!=='needs_review'||r.review||r.test||r.ramp||r.repairOf||s.transportHold){
+   if(approval)fail('RECOVERY_BLOCKED','本批次不具备补救条件')
+   return {...report,blocked:s.transportHold?'TRANSPORT_HOLD':'REVIEW_REQUIRED'}
+ }
+ const active=policy()
+ let selectionView
+ try{
+   const selected=selection(r,s,plan)
+   const tip=read(join(dir,'baseline.json'))
+   if(tip.head!==(r.published?r.next.head:r.head))stale()
+   if(active.account!==plan.scope.account||active.provider!==plan.scope.provider)fail('ACCOUNT_CHANGED','账号或接口变化')
+   if(cooldown(state,active.account))fail('RATE_LIMITED','限流等待中')
+   if(selected.failed.length>active.limit)fail('GROUP_CAPACITY','可用并发不足')
+   await checkWriters(dir,r,selected.files)
+   selectionView=selected
+ }catch(e){
+   if(approval)throw e
+   return {...report,blocked:e.code||'RECOVERY_BLOCKED'}
+ }
+ const validUntil=approval?.validUntil??Date.now()+600000
+ const receipt=hash(JSON.stringify([id,r.workspace,r.session,selectionView.key,active.rev,report,validUntil]))
+ if(!approval)return {...report,receipt,validUntil,itemsToResume:selectionView.failed}
+ if(approval.intent!==resumeLabel||approval.receipt!==receipt||!Number.isSafeInteger(validUntil)||
+    validUntil<Date.now()||validUntil>Date.now()+600000)fail('STALE_RECOVERY','补救凭证失效，请重新检查')
+ return recoveryFlow(ctx,r,dir,file,'resume')
+}
 export async function dispatch(ctx){
  try{
   if(![ctx.workspace,ctx.session].every(x=>/^[0-9a-f]{64}$/.test(x))||!Number.isSafeInteger(ctx.turn)||typeof ctx.request!=='string')fail('INVALID_CONTEXT','当前上下文不完整')
@@ -840,7 +924,7 @@ export async function dispatch(ctx){
     }
    }
    let result
-   try{result=await handle(ctx,dir,file)}
+   try{result=ctx[external]?await inspectSealed(ctx,dir,file):await handle(ctx,dir,file)}
    finally{fs.closeSync(fd);fs.unlinkSync(lock)}
    if(ctx.action!=='status'||result.status!=='pending'||Date.now()>=end)return {ok:true,...result}
    await sleep(1700)
