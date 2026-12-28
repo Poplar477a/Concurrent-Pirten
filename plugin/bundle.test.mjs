@@ -14,9 +14,20 @@ test('bundle YAML keeps required spaces and references the packaged plugin',()=>
  assert(preset.includes('__PIRTEN_RULES__'))
  const patch=read('cordis.patch.yml')
  const pkg=JSON.parse(read('package.json'))
+ assert.match(patch,/^ *- id: plugin-pirten-workspaces-v295\r?$/m)
+ assert(!patch.includes('plugin-pirten-workspaces-280'))
  assert(patch.includes('dsh-pirten-workspaces-v295'))
  assert(pkg.name.includes('v295'))
  assert(pkg.engines?.node,'package.json must declare the Node floor for node:sqlite')
+})
+
+test('installer migrates the legacy registration before rejecting unmanaged plugins',()=>{
+ const installer=read('install.ps1')
+ const guard=installer.indexOf('preset-pirten-review|plugin-pirten-native|plugin-pirten-workspaces')
+ assert(guard>=0,'unmanaged plugin guard missing')
+ const migration=installer.slice(0,guard)
+ assert(migration.includes('plugin-pirten-workspaces-280'))
+ assert(migration.includes('dsh-pirten-workspaces-v295'))
 })
 
 test('installer copy list closes every local import of runtime modules',()=>{

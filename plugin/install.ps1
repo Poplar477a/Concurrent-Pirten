@@ -19,6 +19,23 @@ if(!$Uninstall){
  if([int]$Matches[1] -lt 22 -or ([int]$Matches[1] -eq 22 -and [int]$Matches[2] -lt 5)){throw 'Node.js >= 22.5 required for node:sqlite'}
  $agentRules=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dispatch-rules.md'))
  $preset=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'preset.yml')).Replace('__PIRTEN_RULES__',($agentRules | ConvertTo-Json -Compress))
+ # Only migrate direct children of top-level insert lists.
+ $root=[regex]::Match($clean,'(?m)^ *(?=- )').Value
+ $insert="(?ms)^(?<header>${root}- +insert:[ \t]*\r?\n)(?<items>.*?)(?=^${root}[^ \t#\r\n]|\z)"
+ $clean=[regex]::Replace($clean,$insert,{param($block)
+   $items=$block.Groups['items'].Value
+   if($items -cnotmatch '\A(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*( +)- '){return $block.Value}
+   $indent=$Matches[1]
+   $legacy="(?m)^${indent}- id:[ \t]+plugin-pirten-workspaces-280[ \t]*\r?\n"+
+           "${indent}  name:[ \t]+dsh-pirten-workspaces-v295[ \t]*(?:\r?\n|\z)"
+   # Leave entries with extra fields for the unmanaged guard.
+   $legacy+="(?!(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*${indent} +[^ \t#\r\n])"
+   $remaining=[regex]::Replace($items,$legacy,'')
+   if($remaining -ceq $items){return $block.Value}
+   # Drop the header only if no items remain. Preserve comments and blank lines.
+   if($remaining -match '(?m)^[ \t]*[^ \t#\r\n]'){return $block.Groups['header'].Value+$remaining}
+   return $remaining
+ })
  if($clean -match 'preset-pirten-review|plugin-pirten-native|plugin-pirten-workspaces'){throw 'Unmanaged preset already exists'}
  $patch=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'cordis.patch.yml'))
  if((Test-Path -LiteralPath $dest) -and !(Test-Path -LiteralPath "$dest/.managed")){throw 'Unmanaged plugin folder'}
