@@ -249,3 +249,35 @@ test('a completed review can start a new pilot with a distinct zone in the origi
  assert.equal(nextAction(r,ctx,{...s,status:'pending'}),null)
  assert.throws(()=>authorize('develop','开发完成了吗？',2,r,1))
 })
+
+test('public sources follow the real two-repository research request, without MAA setup',async t=>{
+ const urls=['https://github.com/Poplar477a/document-intelligence-platform','https://github.com/IPADS-SAI/Mobiinfer-Android']
+ const request='我希望把'+urls.join('和')+'相结合形成在手机上运行的离线知识库，先进行分析怎么结合，派遣并发研究两个仓库'
+ const input={...ctx,request}
+ const {dir,file,r,job,req,base}=tmp(t)
+ const intent=requestIntent(input)
+ assert.deepEqual(intent.urls,urls)
+ assert.equal(intent.onlyPreparation,false)
+ assert.equal(stageDecision('review',input,{}),'PREPARE_FIRST')
+ assert.equal(stageDecision('review',input,{sync:{turn:1,state:'ready',urls}}),'CONTINUE')
+ assert.equal(stageDecision('sync',{...ctx,request:'重新同步源码',turn:2},{sync:{turn:1,state:'ready',urls}}),'SYNC')
+ assert.equal((await routeSource({...input,action:'workspace'},dir,file,null)).status,'source_required')
+ const launch=await routeSource(input,dir,file,null,async(_d,_f,owner,turn,setup,urls)=>({maa:owner.maa,setup,urls}))
+ assert.deepEqual(launch,{maa:false,setup:false,urls})
+ const repositories=urls.map((url,i)=>({url,ref:'HEAD',commit:upstream,path:'repos/'+i}))
+ Object.assign(req,{urls,setup:false})
+ await processSource(dir,job,req,{sync:async()=>({project:'src-'+head.slice(0,32),head,upstream:head,repositories}),bind:async()=>({head})})
+ const view=await routeSource({...input,action:'status'},dir,file,r,undefined,async()=>({head}))
+ assert.deepEqual(view.repositories,repositories)
+ assert.equal(view.branch,undefined)
+ assert.equal(view.bound,true)
+ assert.deepEqual(data(base),old)
+ assert.doesNotThrow(()=>authorize('review',request,1,{},2))
+})
+test('invalid sources, prohibited operations and ambiguous remote lists never start a fetch',()=>{
+ const url='https://github.com/example/project'
+ for(const request of ['不要拉取'+url,'例如研究'+url,'拉取 http://github.com/a/b','取源 https://localhost/example/a','取源 '+url+' git@host:a/b','拉取 '+url+' https://unknown.invalid/a/b','拉取 '+url+'#../dev','查看取源进度 '+url]){
+   assert.equal(stageDecision('sync',{...ctx,request},{}),'NO_SOURCE_REQUEST',request)
+ }
+ assert.equal(requestIntent({request:'拉取 '+url+' 不要派发'}).onlyPreparation,true)
+})

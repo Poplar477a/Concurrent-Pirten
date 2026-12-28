@@ -50,6 +50,9 @@ export function dispatchInquiry(request){
  const body=job?s.replace(new RegExp(capacityClause.source,'g'),''):s
  if(stagedFragment.test(body))return true
  if(!question.test(s))return false
+ // A technical question followed by a separate imperative grants a read-only investigation.
+ const directive=s.match(/(?:^|[，,。;；!\n])(?:请|帮我)?(?:派遣|派发|安排)(?:并发|并行)(?:研究|分析|复核|审查)[^，,。;；!\n]*[。!]?$/)
+ if(directive&&/https:\/\/(?:github\.com|gitlab\.com|gitee\.com)\//.test(s)&&!question.test(directive[0])&&!/(?:是否|能否|能不能|可否|要不要|如果|只问|不派|禁止|暂缓|取消|先别|不要|停止|不执行|只讨论)/.test(s))return false
  // Technical questions about an implementation can legitimately request a read-only review.
  return execution.test(s)||!/(?:检查|复核|分析|研究|评估|验证|审查|支持|实现路径|排查|定位|review|investigate)/.test(s)
 }

@@ -1,6 +1,14 @@
-# DSH Pirten 原生插件 · 2.6.15
+# DSH Pirten 原生插件 · 2.7.0
 
 这里是现行插件的维护分支 `main`。DSH 自主选择隔离任务的并发数量。入口是 [plugin/native.mjs](plugin/native.mjs)。工作区根目录的同名旧项目和历史压缩包不属于本仓库的安装输入。
+
+## 通用取源
+
+主会话调用一次 pirten_sync()，地址只从用户原话或已绑定的取源记录获取，工作槽不负责拉取。支持 1 至 8 个 GitHub、GitLab.com、Gitee 公开 HTTPS 两段式仓库链接。默认取远端 HEAD，链接可以附 #分支、标签或完整提交。无链接的 MAA 取源仍使用 dev-v2 精简快照和可选工具链准备。
+
+例如“请并发研究 https://github.com/Poplar477a/document-intelligence-platform 和 https://github.com/IPADS-SAI/Mobiinfer-Android 如何结合，先分析接口”。主会话检查 source_required 后执行 pirten_sync。ready 后核对 repositories 和 PIRTEN-SOURCES.json，按实际目录预检并派发只读研究。仅取源不启动模型。单仓位于根目录，多仓使用 repos/序号-仓库名。快照固定提交，首次浅拉取可能下载较多数据。失败时不得改用旧基线。主会话报告排除项，快照不包含完整历史、子模块、链接、部分控制文件与敏感路径，LFS 仅保留指针。普通文件合计不超过 128 MiB 和 40000 个文件。
+
+独立 Codex 版的用法见 [双模式指南](codex/README.md)。两个版本共用同一份取源逻辑，独立发布目录各自包含 public_source.py。
 
 ## 并发决策
 

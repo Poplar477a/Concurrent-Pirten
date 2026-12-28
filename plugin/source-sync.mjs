@@ -25,6 +25,35 @@ for p in sorted(Path('/workspace').iterdir(),key=lambda x:x.stat().st_mtime,reve
  ['exec','-i',cid,'git','-C','/tmp/verified-blobs','index-pack','--stdin','--strict'])
  return true
 }
+export async function syncPublic(urls,target=vault){
+ const v=await inspect(target)
+ const owner='source-'+randomUUID()
+ const cid=await create('pirten-'+owner,owner,'bridge')
+ try{
+   const script=readFileSync(new URL('./public_source.py',import.meta.url),'utf8')
+   let meta
+   try{
+     const result=await promisify(execFile)('docker.exe',['exec','-w','/tmp',cid,'python3','-I','-B','-c',script,...urls],{windowsHide:true,timeout:1080000,maxBuffer:1e6})
+     meta=JSON.parse(result.stdout)
+   }catch(e){
+     const code=String(e.stderr||'').trim().match(/^SOURCE_[A-Z_0-9]+$/)?.[0]||(e.killed?'SOURCE_PROCESS_TIMEOUT':'SOURCE_FETCH_FAILED')
+     throw Object.assign(Error('公开仓库取源失败，未绑定不完整快照'),{code,exit:e.code,signal:e.signal,status:Number(code.match(/(403|429)$/)?.[1])||null,next:'核对仓库公开性、引用、大小和网络状态，禁止使用旧快照代替'})
+   }
+   const {head,repositories}=meta
+   if(!sha(head)||repositories.length!==urls.length)throw Error('Invalid source receipt')
+   const project='src-'+head.slice(0,32),dest='/workspace/'+project
+   const stage='/tmp/'+owner
+   await docker('exec',cid,'mv','/tmp/source',dest)
+   await snapshot(cid,v,project,'main',head,stage)
+   await docker('exec',v,'mv','-T','-n',stage,dest)
+   if(await docker('exec',v,'git','-C',dest,'rev-parse','HEAD')!==head||
+      await docker('exec',v,'git','-C',dest,'status','--porcelain')||
+      JSON.stringify(JSON.parse(await docker('exec',v,'git','-C',dest,'show','HEAD:PIRTEN-SOURCES.json')))!==JSON.stringify(repositories))
+     throw Error('Source manifest mismatch')
+   await docker('exec',v,'python3','-I','-c','import shutil,sys;shutil.rmtree(sys.argv[1]) if __import__("os").path.isdir(sys.argv[1]) else None',stage)
+   return {project,upstream:head,head,repositories}
+ }finally{await docker('rm','-f',cid)}
+}
 export async function syncMAA(checkOnly=false){
  const v=await inspect(vault)
  const owner='source-'+randomUUID()

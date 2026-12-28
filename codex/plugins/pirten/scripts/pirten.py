@@ -27,7 +27,7 @@ def clean(repo):
 def boundary(name):
     parts=name.split("/")
     check(len(name)<=200 and all(re.fullmatch(r"[\w.-]+",p) and not p.endswith(".")
-        and p.lower() not in {".git",".agents",".codex",".secrets",".ssh",".aws","node_modules","__pycache__","auth.json","credentials.json"}
+        and p.lower() not in {"pirten-sources.json",".git",".agents",".codex",".secrets",".ssh",".aws","node_modules","__pycache__","auth.json","credentials.json"}
         and not p.lower().startswith((".env","handoff-"))
         and not p.lower().endswith((".dpapi",".key",".pfx",".pem",".p12")) for p in parts),"PROTECTED_PATH")
 def validate(plan,limit):
@@ -290,9 +290,15 @@ def main():
     p.add_argument("--batch")
     p.add_argument("--receipt")
     p.add_argument("--image")
-    p.add_argument("action",choices=["init","limit","credential","doctor","plan","run","status","handoff","apply","smoke","resume-quota"])
+    p.add_argument("action",choices=["source","init","limit","credential","doctor","plan","run","status","handoff","apply","smoke","resume-quota"])
     p.add_argument("value",nargs="?")
+    p.add_argument("extra",nargs="*")
     args=p.parse_args()
+    if args.action=="source":
+        from public_source import build
+        check(args.value and "--repo" in sys.argv,"SOURCE_TARGET")
+        return build(args.repo.absolute(),[args.value,*args.extra])
+    check(not args.extra,"UNEXPECTED_ARGUMENT")
     HOME.mkdir(mode=0o700,parents=True,exist_ok=True)
     if args.action=="credential":
         import getpass

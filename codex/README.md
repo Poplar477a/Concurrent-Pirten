@@ -1,4 +1,4 @@
-# Pirten for Codex 1.0.1
+# Pirten for Codex 1.1.0
 
 面向 Windows 的独立 Codex 插件。Codex 主会话理解需求、拆分任务、排障、审阅交接和回收补丁。执行端使用独立 codex exec，禁用子代理。无需额外编排服务。插件由技能触发，不会全局拦截其他 Codex 会话，也不包含 Web 面板和账户导入功能。目录遵循 [OpenAI 插件打包说明](https://developers.openai.com/plugins/build/plugins)。
 
@@ -21,6 +21,20 @@ $Repo = 'F:\Projects\your-repo'
 ~~~
 
 将 $Repo 改为实际业务 Git 根目录。重开 Codex 会话，在插件选择器中启用 Pirten。宿主沙箱如需授权访问插件、状态目录或 Docker，请按实际命令授权。没有修改主会话模型或全局权限。若只想离线验证，可跳过安装、凭据和真实派发，直接在解压目录运行 tests 下的脚本。
+
+## 公开仓库取源
+
+已有本地项目可以跳过。只有链接时由主会话先在宿主创建一个新的 Git 快照，再选择 Docker 或本机执行。目标的父目录必须已存在，目标本身必须不存在。每个地址单独传参，含 # 时保留引号。
+
+~~~powershell
+$Repo = Join-Path $HOME 'mobile-research-01'
+& $Tool --repo $Repo source 'https://github.com/Poplar477a/document-intelligence-platform' 'https://github.com/IPADS-SAI/Mobiinfer-Android'
+if ($LASTEXITCODE) { throw 'Source import failed' }
+Get-Content (Join-Path $Repo 'PIRTEN-SOURCES.json')
+git -C $Repo status --short
+~~~
+
+支持 1 到 8 个 GitHub、GitLab.com、Gitee 公开 HTTPS 两段式仓库地址，默认取远端 HEAD，也可追加 #main、#版本标签或 #完整提交哈希。不接受私服、私有凭据、跳转和任意 Git 协议。首次浅拉取仍可能下载较多数据。单仓库展开到根目录，多仓库按 repos/序号-仓库名 分开。来源清单记录每个实际提交、路径、普通文件数及排除数量。快照上限合计 128 MiB、40000 个文件。排除链接、子模块、部分敏感路径、工具配置和 .gitattributes，不展开 LFS。使用前检查排除项及业务依赖，快照不等于完整克隆，不保留上游历史或远端。更新时使用新目录并核对旧成果。取源由宿主运行 Git，不需要模型凭据，不自动启动模型。
 
 ## 2A　Docker 隔离（推荐）
 
@@ -105,6 +119,7 @@ git -C $Repo diff --cached --stat
 
 ~~~powershell
 python -B tests/test_dispatch.py
+python -B tests/test_source.py
 python -B tests/smoke.py local
 python -B tests/smoke.py docker
 ~~~

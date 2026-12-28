@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {readFileSync,writeFileSync} from 'node:fs'
-export const name='dsh-pirten-workspaces-v2615'
+export const name='dsh-pirten-workspaces-v270'
 export const inject=['tools','workspaceRegistry','agentPresets','systemPrompt','agents']
 const hash=s=>createHash('sha256').update(s).digest('hex')
 function ownerOf(ctx,id){
@@ -205,7 +205,7 @@ export function apply(ctx,config={}){
  const service=spawn('C:\\Program Files\\nodejs\\node.exe',[join(dir,'dashboard.mjs')],{windowsHide:true,stdio:'ignore'})
  service.on('error',()=>{})
  ctx.effect(()=>()=>{if(service.exitCode===null&&!service.killed)service.kill()},'pirten: dashboard')
-  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.6.15',pid:process.pid,at:Date.now()}))
+  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.7.0',pid:process.pid,at:Date.now()}))
   return
  }
  registerTools(ctx,ctx.tools)
@@ -227,7 +227,7 @@ function registerTools(ctx,registry,state){
   status:['追踪本会话最近任务，无需批次号。assessment.next=report 时先看 progress.action，未获接续许可时按 completion 和 verification 汇报，禁止给缺失交接的项提交判断。普通批次最多等待 30 秒，准备任务传 wait 会在本次工具调用中跟踪至终态。',{wait:{type:'integer',minimum:0,maximum:30}}],
   result:['每页最多六项。仅当 assessment.next=assess 时阅读本页正文，仅给 submitItems 中的任务提交 assessments。空页或缺失正文时禁止提交，包括 uncertain。next=report 时先看 progress.action，已授权的 nextBatch 应直接接续，其他情况按本轮要求汇报，verification 是独立复测证据。items 可指定重读的序号。不能按长度标签判定完成。',{items:{type:'array',items:{type:'integer',minimum:1,maximum:32},maxItems:6},assessments:{type:'array',minItems:1,maxItems:32,items:{type:'object',required:['item','decision','reason'],additionalProperties:false,properties:{item:{type:'integer',minimum:1,maximum:32},decision:{type:'string',enum:['complete','continue','blocked','uncertain']},reason:{type:'string',minLength:6,maxLength:300}}}}}],
   check:['仅在明确要求测试插件时运行隔离回归，默认两项，分阶段插件测试也在本工具内以用户短句合格了、加到32并发继续；用户明确要求 32 并发压测时由工具自动执行 32 项，隔离任务使用 Pirten 高强度。短会话保留成果并暂停扩容，不补投。',{}],
-  sync:['按用户的 MAA 取源要求或后续简短纠正，优先同步官方 dev-v2，再检查所需构建工具。已有任务不妨碍取源。不得回退旧版。',{}],
+  sync:['自动从本轮用户原话提取一至八个公开 HTTPS 仓库地址，获取固定版本并绑定隔离区。支持 GitHub、GitLab、Gitee 和 #分支或提交。多仓库按 repositories.path 分目录。无链接的 MAA 保留专用构建准备。禁止回退旧版。',{}],
   recycle:['预览本会话可清理范围，用户明确同意后回收已停止容器、隔离副本。保留提交和审计。',{confirm:{type:'boolean'}}]
  }
  for(const [action,[description,properties]] of Object.entries(tools)){

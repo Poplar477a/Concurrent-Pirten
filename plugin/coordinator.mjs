@@ -59,8 +59,8 @@ export function authorize(action,request,turn,r,n){
  if(action==='check'&&n===32&&!/(压测|压力测试|并发回归|并发测试)/.test(request))fail('CHECK_SCOPE','需要明确的并发测试要求')
  if(!request.trim()||denied.test(action==='review'?request.replace(/(?:请勿|不要|不得|禁止|不)(?:修改|写入|改动|改|开发)(?:业务)?(?:文件|代码|源码)?/g,'只读'):request))fail('NO_AUTHORITY','当前用户意图未授权此操作','仅分析需求或查询状态')
  if(action==='check'&&(!/(运行|执行|启动|进行|开始|并发|测试一下|请测试|跑)/i.test(request)||!/(测试|压测|验证|回归|test)/i.test(request)||!/(插件|plugin)/i.test(request)||/(如何|怎么|示例|假设|举例|上次|状态|进度)/.test(request)))fail('CHECK_NOT_REQUESTED','需要明确的插件测试要求')
- if(action==='review'&&(!/(检查|分析|验证|支持|评估|排查|实现|定位|复核|审查|review|investigate)/i.test(request)||/(举例|例如|比如|进度|状态|上次|历史|演示|规则讨论|怎么使用|禁止派发|不派发|不执行|不调用)/.test(request)))fail('NOT_REVIEW','本轮没有明确复核意图')
- if(action==='sync'&&!requestIntent({request},r).source)fail('NO_SOURCE_REQUEST','本轮没有明确的 MAA 取源要求')
+ if(action==='review'&&(!/(检查|分析|研究|验证|支持|评估|排查|实现|定位|复核|审查|review|investigate)/i.test(request)||/(举例|例如|比如|进度|状态|上次|历史|演示|规则讨论|怎么使用|禁止派发|不派发|不执行|不调用)/.test(request)))fail('NOT_REVIEW','本轮没有明确复核意图')
+ if(action==='sync'&&!requestIntent({request},r).source)fail('NO_SOURCE_REQUEST','本轮没有明确的取源要求')
  if(action==='recycle'&&(!r.preview||turn!==r.preview+1||!/^\s*(?:确认|同意|可以|请回收|请清理|回收|清理)(?:本次|当前|工作区|副本|回收|清理|容器|会话|的|并|[。！! ，,])*$/u.test(request)))fail('PREVIEW_REQUIRED','需先预览，再单独确认回收')
  if(action==='develop'){
    if(/复核|审查|实现路径|实现方法/.test(request)&&!/(?:并|同时|然后|再|直接)(?:进行)?(?:修复|修改|开发|编写|实现代码)/.test(request))fail('REVIEW_ONLY','复核仅允许独立审计报告，请按问题拆分 topics')
@@ -245,15 +245,16 @@ async function open(ctx,dir,file){
  if(src&&/从零|新建独立|全新项目/.test(request))fail('PROJECT_EXISTS','该工作区已有项目，请为新项目单独创建工作区')
  if((!src||/上游|官方|原版|最新|当前/.test(request))&&!/此前|旧版|之前的改动|之前的实现/.test(request)&&fs.existsSync(join(dir,'upstream.json')))src=read(join(dir,'upstream.json'))
  if(!src&&!/(从零|新建|空白)/.test(request)){
-  const available=(await catalog()).filter(p=>p.valid&&p.clean&&!p.project.startsWith('zone-'))
+  const available=(await catalog()).filter(p=>p.valid&&p.clean&&!p.project.startsWith('zone-')&&!p.project.startsWith('src-'))
   const official=available.filter(p=>/^maa-npu-[a-f0-9]{12}$/.test(p.project))
   const isMAA=requestIntent(ctx).maa
   if(isMAA&&official.length!==1)fail('NEED_SOURCE','尚未选定可核验的官方源码','仅在用户明确要求同步后调用 pirten_sync，不得猜测旧基线')
   const chosen=isMAA?official[0]:available.find(p=>request.includes(p.project))
   if(chosen)src={source:'/workspace/'+chosen.project,head:chosen.head}
  }
- r.maa=!!(src&&(/^\/workspace\/maa-/.test(src.source)||fs.existsSync(join(dir,'isolated-maa.json'))))
+ r.maa=!!(src&&!src.urls&&(/^\/workspace\/maa-/.test(src.source)||fs.existsSync(join(dir,'isolated-maa.json'))))
  if(r.maa)save(join(dir,'isolated-maa.json'),{workspace})
+ if(src?.urls)r.urls=src.urls
  if(src?.kit)r.kit=src.kit
  r.blank=!src
  r.head=(await zone('open',r,src||{})).head
@@ -267,21 +268,27 @@ export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone
  const marker=join(dir,'isolated-maa.json'),base=join(dir,'baseline.json')
  const bound=fs.existsSync(marker)||fs.existsSync(base)&&/^\/workspace\/maa-/.test(read(base).source)
  const sync=readSync(dir,r)
- const record={...r,sync}
+ const prior=join(dir,'upstream.json')
+ const saved=fs.existsSync(prior)?read(prior):null
+ const record={...r,sync:sync||(!r?.id&&saved?.urls?{urls:saved.urls,state:'ready'}:undefined)}
  const intent=requestIntent(ctx,record,bound)
  const decision=stageDecision(action,ctx,record,bound)
- if(decision==='NO_SOURCE_REQUEST')fail(decision,'本轮未授权获取 MAA 官方源码','无需重复询问，不调用宿主工具')
+ if(['review','develop','sync'].includes(action)&&/https?:\/\//i.test(ctx.request)&&!intent.urls&&/取源|拉取|仓库|克隆|github\.com|gitlab\.com|gitee\.com/i.test(ctx.request))
+   fail('SOURCE_URL','无法确认全部仓库地址或数量','仅接受 1 至 8 个公开 HTTPS 仓库根地址，可附 #分支、标签或提交')
+ if(['review','develop'].includes(action)&&intent.urls&&!intent.source)
+   fail('NO_SOURCE_REQUEST','本轮未授权取源，不会派发到旧快照')
+ if(decision==='NO_SOURCE_REQUEST')fail(decision,'缺少明确的公开仓库取源请求','需要用户原话中的公开仓库链接或已绑定来源，不要猜测远端')
  if(decision==='SYNC'){
    if(r?.recycled)fail('RECYCLED','本次工作区已回收')
    const owner=r||{workspace,session,project:'zone-'+session.slice(0,28),sourceOnly:true}
-   owner.maa=true
-   save(marker,{workspace})
-   return launch(dir,file,owner,turn,intent.setup)
+   owner.maa=!intent.urls
+   if(owner.maa)save(marker,{workspace})
+   return launch(dir,file,owner,turn,intent.setup,intent.urls)
  }
  if(sync&&['pending','unknown'].includes(sync.state))return showSync(sync)
  if(decision==='PREPARE_FIRST'||action==='workspace'&&intent.preparing&&sync?.turn!==turn){
    return {ok:action==='workspace',status:'source_required',kind:'existing',bound:false,git:false,
-     next:'先用 pirten_sync 取源并准备所需工具。不能提前复核、开发或使用旧快照'}
+     next:intent.urls?'一次调用 pirten_sync 绑定全部公开仓库，再按 repositories.path 核实文件':'先用 pirten_sync 取源并准备所需工具。不能提前复核、开发或使用旧快照'}
  }
  if(!sync)return null
  const view=showSync(sync)
@@ -292,8 +299,13 @@ export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone
  if(!/^[a-f0-9]{40}$/.test(sync.head)||sync.bound!==hash('sync:'+session+':'+sync.head))fail('SOURCE_OWNER','取源副本归属不一致')
  const sid=sync.bound,child=join(dir,sid+'.json')
  if(ctx.maintenance&&!fs.existsSync(child))fail('TARGET_NOT_FOUND','指定对话尚无隔离任务')
- const zoneRecord=fs.existsSync(child)?read(child):{workspace,session:sid,project:'zone-'+sid.slice(0,28),head:sync.head,blank:false,maa:true}
+ const zoneRecord=fs.existsSync(child)?read(child):{workspace,session:sid,project:'zone-'+sid.slice(0,28),head:sync.head,blank:false,maa:!sync.urls,urls:sync.urls}
  if(zoneRecord.head!==sync.head||zoneRecord.workspace!==workspace||zoneRecord.session!==sid)fail('SOURCE_OWNER','隔离基线不匹配')
+ if(sync.urls&&!ctx.maintenance&&saved?.head===sync.head){
+   // Only advance an untouched public snapshot. Never replace an audited development tip.
+   const tip=fs.existsSync(base)?read(base):null
+   if(!tip||tip.urls&&tip.source==='/workspace/src-'+tip.head.slice(0,32))save(base,saved)
+ }
  if(sync.build?.kit)zoneRecord.kit=sync.build.kit
  if(!ctx.maintenance)save(child,zoneRecord)
  if(['status','result'].includes(action)&&!zoneRecord.id){
@@ -763,7 +775,7 @@ async function handle(ctx,dir,file){
  if(action==='review'&&r.blank)fail('NO_PROJECT','暂无已有项目基线','确认业务项目或按新项目流程分析，不能追问内部标识')
  const review=action==='review'
  r.review=review
- const jobs=parents?nextJobs(parents):r.test?(r.count===32?stress:checks):review?reviews(session,request,args.topics):args.tasks
+ const jobs=parents?nextJobs(parents):r.test?(r.count===32?stress:checks):review?reviews(session,r.urls?'仅使用 PIRTEN-SOURCES.json 所列本地快照。'+r.urls.reduce((text,url,i)=>text.replaceAll(url,'项目'+(i+1)),request).replace(/(?:拉取|下载|克隆|同步)(?:最新|远程|上游|项目|公开|源|\s)*(?:源码|代码|仓库)/g,'使用已备源码'):request,args.topics):args.tasks
  if(review)r.reports=Object.fromEntries(jobs.map((j,i)=>['task'+(i+1),j.files[0]]))
  if(!Array.isArray(jobs)||!jobs.length)fail('TASK_REQUIRED','缺少具体开发任务')
  const step=ctx[batchStep]

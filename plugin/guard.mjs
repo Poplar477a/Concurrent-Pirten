@@ -1,5 +1,5 @@
 const rules=[
- [/\bgit\s+(?:-[^\n]{1,90}?\s+)?(?:clone|fetch|pull|ls-remote|submodule|remote|archive\s+--remote)\b|\b(?:svn|hg)\s+(?:checkout|clone|pull)\b|\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod)\s+|(?:拉取|下载|克隆|同步)(?:最新|远程|上游|项目|依赖|外部|其他|公开|源|\s)*(?:源码|代码|仓库|子模块)/i,'源码仅由 DSH 获取'],
+ [/\bgit\s+(?:-[^\n]{1,90}?\s+)?(?:clone|fetch|pull|ls-remote|submodule|remote|archive\s+--remote)\b|\b(?:svn|hg)\s+(?:checkout|clone|pull)\b|\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod)\s+|(?:拉取|下载|克隆|同步)(?:最新|远程|上游|项目|依赖|外部|其他|公开|源|\s)*(?:源码|代码|仓库|子模块)/i,'源码仅由主会话获取'],
  [/[\p{Cf}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]/u,'隐藏控制字符'],
  [/(?:^|[^\w])(?:\.\.[\\/]|~[\\/]|file:|\/(?:root|home|workspace(?:-wt)?|audit|proc|sys|etc|mnt|var\/run|run\/docker|opt\/pirten-runtime)(?:\/|$|\s))|(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|gateway\.docker\.internal|docker\.sock)/i,'工作区外路径或本机接口'],
  [/\b(?:docker(?:-compose)?|podman|kubectl|wsl|powershell|pwsh|cmd)(?:\.exe)?\s+(?:[-/]|exec|run|attach|cp|stop|restart|kill|compose|build|pull|push|rm|start|inspect|mount|ps|apply|delete)\b|\b(?:sudo|nsenter|chroot|shutdown|reboot|systemctl|mkfs|diskpart|format-volume|remove-item|invoke-expression)\b|\brm\s+-\w*[rf]|\bgit\s+(?:-[^\n]{1,90}?\s+)?(?:push|clean|reset|checkout|switch|worktree|rebase|filter-branch|commit\s+--amend)\b|\bgit\s+add\s+(?:\.|-A|--all)(?:\s|$)/i,'宿主控制、破坏性操作或 Git 越界'],
@@ -29,7 +29,7 @@ export function guard(task,acceptance,unsafe,Block){
  }
 }
 export function protectedPath(path){
- return path.split(/[\\/]/).some(part=>part.startsWith('-')||part.endsWith('.')||/^(?:\.env(?:\..*)?|\.ssh|\.git|\.codex|agents(?:\.override)?\.md|handoff.*\.md|codex-home|id_rsa|id_ed25519|credentials(?:\.json)?|auth\.json|.*\.(?:key|pem|pfx|p12))$/i.test(part))
+ return path.split(/[\\/]/).some(part=>part.startsWith('-')||part.endsWith('.')||/^(?:\.env(?:\..*)?|\.ssh|\.git|\.codex|pirten-sources\.json|agents(?:\.override)?\.md|handoff.*\.md|codex-home|id_rsa|id_ed25519|credentials(?:\.json)?|auth\.json|.*\.(?:key|pem|pfx|p12))$/i.test(part))
 }
 export function outsideCount(files,owned){
  if(![files,owned].every(a=>Array.isArray(a)&&a.every(p=>typeof p==='string')))throw new TypeError('invalid audit paths')
