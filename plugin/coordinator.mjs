@@ -1,6 +1,6 @@
 import {unsafe} from './core.mjs'
 import {draftProof} from './draft.mjs'
-import {selection,checkRecoveryRequest,describeRecovery,shortOriginal} from './recovery.mjs'
+import {selection,checkRecoveryRequest,describeRecovery,shortOriginal,emergencyRepairHint} from './recovery.mjs'
 import {rustAcceptance} from './rust-acceptance.mjs'
 import {publicationChain,compareChain,touches,stale,replan} from './baseline.mjs'
 import {requireTransport,transportState} from './transport.mjs'
@@ -389,8 +389,8 @@ async function recoveryFlow(ctx,r,dir,file,mode){
  const plan=await verifiedPlan(r)
  const selected=selection(r,s,plan,ctx[external]?.manual)
  if(mode!=='merge'&&shortOriginal(s)){
-   if(mode==='inspect')return {...s,dispatched:false,next:'原会话过短，禁止通过新会话补救'}
-   fail('ORIGINAL_SESSION_REQUIRED','原会话过短或用量未知，禁止派生新会话','保留封存记录，不重投。只核对原会话的真实未完成工作。')
+   if(mode==='inspect')return {...s,dispatched:false,next:'原会话过短，禁止通过新会话补救。'+emergencyRepairHint}
+   fail('ORIGINAL_SESSION_REQUIRED','原会话过短或用量未知，禁止派生新会话','保留封存记录，不重投。只核对原会话的真实未完成工作。'+emergencyRepairHint)
  }
  const {accepted,failed,key,pending,files}=selected
  const drafts={}
@@ -935,7 +935,7 @@ async function inspectSealed(ctx,dir,file){
  const active=policy()
  let selectionView
  try{
-   if(shortOriginal(s))fail('ORIGINAL_SESSION_REQUIRED','原会话过短或用量未知，禁止新开会话补救')
+   if(shortOriginal(s))fail('ORIGINAL_SESSION_REQUIRED','原会话过短或用量未知，禁止新开会话补救','保留封存记录，不重投。只核对原会话的真实未完成工作。'+emergencyRepairHint)
    if(r.repairOf)ctx[external].manual=await manualProof(r,dir,plan,s)
    const selected=selection(r,s,plan,ctx[external]?.manual)
    const tip=read(join(dir,'baseline.json'))
@@ -948,7 +948,7 @@ async function inspectSealed(ctx,dir,file){
    selectionView=selected
  }catch(e){
    if(approval)throw e
-   return {...report,blocked:e.code||'RECOVERY_BLOCKED'}
+   return {...report,blocked:e.code||'RECOVERY_BLOCKED',...(e.next?{next:e.next}:{})}
  }
  const validUntil=approval?.validUntil??Date.now()+600000
  const receipt=hash(JSON.stringify([id,r.workspace,r.session,selectionView.key,active.rev,report,validUntil,ctx[external].manual]))

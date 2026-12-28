@@ -69,6 +69,7 @@ export function checkRecoveryRequest(ctx,r,selected,active,plan,head){
    fail('RECOVERY_SCOPE','仅允许接续已核验的中断项','使用 pirten_recover 的 inspect 模式查看待接续文件，再使用 resume 模式沿用原任务')
 }
 
+export const emergencyRepairHint='请改用同一会话的紧急修复入口：node plugin/emergency.mjs inspect 批次前缀 槽位 核对现场，node plugin/emergency.mjs run 批次前缀 槽位 在原会话续跑，或在控制面板「封存会话紧急修复」操作。'
 export function shortOriginal(s){
  return s.jobs?.some(m=>!m.notStarted&&(!Number.isSafeInteger(m.calls)||m.calls<18||m.lengthState==='short'||m.lengthState==='unknown'))
 }
@@ -76,7 +77,7 @@ export function describeRecovery(r,s){
  if(!r.id||s.status!=='needs_review'||!s.jobs?.some(m=>m.error?.code==='STREAM_INTERRUPTED'))return
  try{
    const items=classify(r,s)
-   if(shortOriginal(s))return {blocked:true,failed:items.failed.map(slot=>Number(slot.slice(4))),code:'ORIGINAL_SESSION_REQUIRED',next:'短会话不能转新会话。仅核实原会话可否接续真实未完成工作。禁止自动改派。'}
+   if(shortOriginal(s))return {blocked:true,failed:items.failed.map(slot=>Number(slot.slice(4))),code:'ORIGINAL_SESSION_REQUIRED',next:'短会话不能转新会话。仅核实原会话可否接续真实未完成工作。禁止自动改派。'+emergencyRepairHint}
    return {drafts:items.drafts.length,accepted:items.accepted.length,failed:items.failed.map(slot=>Number(slot.slice(4))),
      published:r.partial?.count||0,tests:r.partial?.tests,
      next:'先调用 pirten_recover(mode=inspect) 核对失败文件。本轮用户在中断后明确授权继续开发，才能用 mode=resume 验证、合并并接续失败项。仅检查时汇报现状。'}

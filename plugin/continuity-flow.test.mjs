@@ -214,9 +214,15 @@ test('coordinator routes immutable successors, survives a cap change and does no
  assert.equal((await recover('resume')).error.code,'RECOVERY_BLOCKED')
  accepted.add(interrupted)
  fs.mkdirSync(join(root,interrupted))
- assert.equal((await recover('resume')).error.code,'ORIGINAL_SESSION_REQUIRED')
+ const shortErr=(await recover('resume')).error
+ assert.equal(shortErr.code,'ORIGINAL_SESSION_REQUIRED')
+ assert.match(shortErr.message,/禁止派生新会话/)
+ assert.match(shortErr.next,/emergency\.mjs inspect/)
+ assert.match(shortErr.next,/emergency\.mjs run/)
+ assert.match(shortErr.next,/紧急修复/)
  const shortView=await externalRecovery(interrupted)
  assert.equal(shortView.blocked,'ORIGINAL_SESSION_REQUIRED')
+ assert.match(shortView.next,/紧急修复/)
  assert.equal(shortView.receipt,undefined)
  assert.equal(started.length,priorCount)
  short=false
