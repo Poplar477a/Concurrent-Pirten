@@ -1,4 +1,4 @@
-# Pirten for Codex 1.1.0
+# Pirten for Codex 1.2.0
 
 面向 Windows 的独立 Codex 插件。Codex 主会话理解需求、拆分任务、排障、审阅交接和回收补丁。执行端使用独立 codex exec，禁用子代理。无需额外编排服务。插件由技能触发，不会全局拦截其他 Codex 会话，也不包含 Web 面板和账户导入功能。目录遵循 [OpenAI 插件打包说明](https://developers.openai.com/plugins/build/plugins)。
 
@@ -108,10 +108,28 @@ git -C $Repo diff --cached --check
 git -C $Repo diff --cached --stat
 ~~~
 
+## 预算与证据
+
+| 触发条件，先到者生效 | 工作槽处理 |
+|---|---|
+| 52 次或 140K 输入 | 限制扩读。连续 6 个输入样本递增、当前至少 120K 且按最近增幅预计再 5 次达到 180K 时提前预警 |
+| 60 次或 160K | 允许短测试、补丁与 Git 收尾 |
+| 68 次或 180K | 进入交接，保留补丁与 Git 核验 |
+| 75 次或 210K | 只保留受限 Git 收尾及计数检查 |
+| 86 次或 225K | 保护停止，阻止自动验收 |
+
+按单次输入峰值判断，不能作为平台剩余额度承诺。信号来自 CLI 已落盘的用量，下一次大请求仍可能越线。没有在途工具时，连续 180 秒无进展会触发保护。工具运行中允许等待，但 600 秒无新用量也会停止，长编译应拆成可验证的阶段。没有可核验用量、日志截断或多份会话记录时，按用量异常处理。未配对的调用或返回阻止自动通过。工具调用配对仅证明观察到了返回，不代表命令成功。
+
+主会话应优先读交接正文，逐一核实代码、Git 基线和测试证据。检查点只记录进度，不会自动续投、轮换会话身份或把超限视为成功。
+
+独立执行器每个工作槽使用临时的专属配置。运行时只启用随包提供的 PreToolUse 钩子，要求 CLI 支持 --dangerously-bypass-hook-trust，仅在隔离出的临时 Git 副本中使用。不得将该参数写入日常全局配置。Windows 特殊字符路径可能被拒绝。运行中用 status 看每槽 budget，callsToStop 和 inputToStop 是距离保护停止的估算。工作槽检查点文件 taskN.checkpoint.json 和任务计划一样包含业务内容，应当按源码保护。
+
 ## 5　失败与接续
 
 - 每槽新会话及独立 CODEX_HOME。规则要求 68 次或 180K 输入时交接，监控按本地会话记录估算，不能保证与平台计数一致。低于 18 次标记 short，暂停尚未启动的任务。禁止为凑数重发。没有通过率保证。
 - RATE_LIMIT 暂停后续真实批次。核实平台已恢复后执行 & $Tool --repo $Repo resume-quota confirmed。不会自动重试或换号。
+- 调度器意外退出且确认没有在途进程时可执行 & $Tool --repo $Repo recover。它必须获得全局锁，仅标记最新批次尚在运行或排队的任务，不启动模型，不清理目录，不合并代码。锁被占用时返回 BUSY。已落盘的检查点和补丁可供审阅，未传回的临时修改无法保证恢复。
+- handoff 会返回上一批引用、基线变化和每项证据。再次派发前核验已读回执及补丁摘要。即使基线变化，已通过路径与敏感信息检查的补丁仍留在批次目录，仅供复核。
 - BASE_CHANGED 或 DIRTY_REPO 时保留现有工作，先检查基线和用户改动。先读 handoff，确认需要接续后，把未完成的内容和已验证结论写入新计划，再执行 & $Tool --repo $Repo --batch $Review.batch run $Plan。新批只继承最新已提交源码，未应用的补丁不会自动带入。部分失败时整批禁止 apply，先逐份人工审查和恢复有效成果。
 - 状态在用户目录 .pirten-codex 下按仓库绝对路径哈希分开，doctor 返回 profile 路径。任务书、交接及补丁以明文留作审计。妥善保护，不要打包上传。异常终止后先检查 status 和真实进程，勿按名称批量清理。BUSY 表示另一批仍持有锁。
 
@@ -120,8 +138,9 @@ git -C $Repo diff --cached --stat
 ~~~powershell
 python -B tests/test_dispatch.py
 python -B tests/test_source.py
+python -B tests/cli_budget.py
 python -B tests/smoke.py local
 python -B tests/smoke.py docker
 ~~~
 
-最后一项使用开发机预置镜像 ID。其他机器使用上面的 2A 命令验证自建镜像。测试不验证平台登录、真实推理、计费、Windows 沙箱内编译或 32 路吞吐。
+cli_budget.py 使用临时 Git 目录、真实 CLI 和本机回环模拟响应。预期观察到 hook notice True 和 HANDOFF_INCOMPLETE，表示越界工具被拦截且未生成交接时不能通过。最后一项使用开发机预置镜像 ID。其他机器使用上面的 2A 命令验证自建镜像。测试不验证平台登录、真实推理、计费、Windows 沙箱内编译或 32 路吞吐。

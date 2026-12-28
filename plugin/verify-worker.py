@@ -40,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
             body='## 1. 目标\n核对隔离交接\n## 2. 修改\n仅做离线演练\n## 3. 验证\n已核对槽位\n## 4. 剩余\n无\n## 5. 限制\n使用离线响应'
             patch='*** Begin Patch\n*** Update File: HANDOFF-task1.md\n@@\n'+'\n'.join('-'+line for line in p['handoff'].splitlines())+'\n'+'\n'.join('+'+line for line in body.splitlines())+'\n*** End Patch'
             item=dict(type='custom_tool_call',id='tool_1',call_id='call_1',name='apply_patch',input=patch,status='completed')
-        events=[dict(type='response.created',response=dict(id='resp_'+str(len(flags)))),dict(type='response.output_item.done',item=item),dict(type='response.completed',response=dict(id='resp_'+str(len(flags)),status='completed',output=[item]))]
+        events=[dict(type='response.created',response=dict(id='resp_'+str(len(flags)))),dict(type='response.output_item.done',item=item),dict(type='response.completed',response=dict(id='resp_'+str(len(flags)),status='completed',output=[item],usage=dict(input_tokens=2000,output_tokens=16,total_tokens=2016)))]
         self.send_response(200)
         self.send_header('Content-Type','text/event-stream')
         self.end_headers()

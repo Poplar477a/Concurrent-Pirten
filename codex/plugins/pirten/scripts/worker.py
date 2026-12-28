@@ -42,7 +42,7 @@ def process(root):
     version=sp.check_output([cli,"--version"],stderr=sp.DEVNULL,timeout=20).decode().strip()
     check(re.fullmatch(r"codex-cli [\w.+-]+",version),"CODEX_VERSION")
     sys.path.insert(0,str(root))
-    from budget import Meter
+    from budget import Meter,hooks
     meter=Meter(home)
     error=None
     if task["smoke"]:
@@ -50,17 +50,33 @@ def process(root):
         note.write_text("\n".join("## %d. offline\nchecked"%(i+1) for i in range(5)),encoding="utf8")
     else:
         child=dict(os.environ,CODEX_HOME=str(home),PIRTEN_SLOT=slot,TMPDIR=str(tmp),TMP=str(tmp),TEMP=str(tmp))
-        args=[cli,"exec","--no-subagents","--effort","high","--sandbox",task["sandbox"],"-"]
+        # Only the bundled, fresh hook is enabled. Never trust project hook files.
+        check((work/".git").is_dir() and Path(git("rev-parse","--show-toplevel").decode().strip()).resolve()==work and
+              not any(os.path.lexists(parent/name) for parent in (work,root)
+                      for name in (".codex",".agents")),"PROJECT_HOOKS")
+        hookfile=home/"hooks.json"
+        config=hooks(root,standalone=True)
+        with hookfile.open("x",encoding="utf8") as stream:stream.write(config)
+        pinned=[root/"budget.py",hookfile,home/"config.toml",home/"AGENTS.md",home/"skills/session-handoff/SKILL.md"]
+        hashes=[hashlib.sha256(path.read_bytes()).digest() for path in pinned]
+        args=[cli,"exec","--no-subagents","--dangerously-bypass-hook-trust",
+              "--effort","high","--sandbox",task["sandbox"],"-"]
         with (tmp/"request").open("w+b") as prompt, tempfile.TemporaryFile() as log:
             prompt.write(task["prompt"].encode())
             prompt.seek(0)
             proc=sp.Popen(args,env=child,stdin=prompt,stdout=log,stderr=sp.STDOUT,
                           start_new_session=os.name!="nt")
             deadline=time.monotonic()+2100
+            stamp=None
             try:
                 while proc.poll() is None:
-                    if time.monotonic()>deadline or meter.read()=="stop":
-                        error="BUDGET_STOP"
+                    stage=meter.poll()
+                    current=stage,meter.calls,len(meter.pending)
+                    if current!=stamp:
+                        print(json.dumps(meter.receipt(stage)),flush=True)
+                        stamp=current
+                    if stage in ('stop','invalid') or time.monotonic()>deadline:
+                        error={'stop':'BUDGET_STOP','invalid':'TELEMETRY_UNAVAILABLE'}.get(stage,'WORKER_TIMEOUT')
                         break
                     time.sleep(0.5)
             finally:
@@ -72,23 +88,32 @@ def process(root):
                         try: os.killpg(proc.pid,signal.SIGKILL)
                         except ProcessLookupError: pass
                     proc.wait(timeout=10)
-            final_stage=meter.read()
+            final_stage=meter.poll(final=True)
             if final_stage=="stop":error="BUDGET_STOP"
+            elif meter.pending or meter.unmatched:error=error or "TOOL_RESULT_PENDING"
+            elif final_stage=="invalid":error=error or "TELEMETRY_UNAVAILABLE"
+            if any(not p.is_file() or p.is_symlink() or hashlib.sha256(p.read_bytes()).digest()!=h
+                   for p,h in zip(pinned,hashes)):
+                error="RULES_CHANGED"
             log.seek(max(0,log.tell()-65536))
             tail=log.read().lower()
             if re.search(rb"(?:http|status|error|response)\D{0,18}429\b|too many requests|rate_limit_exceeded",tail):
                 error="RATE_LIMIT"
             elif proc.returncode:
                 error=error or "CODEX_EXIT_"+str(proc.returncode)
-    check(note.is_file() and not note.is_symlink() and note.stat().st_size<=32768,"HANDOFF_INVALID")
-    body=note.read_text(encoding="utf8")
-    if body.strip()==task["prompt"].strip() or not all(re.search(r"(?m)^##\s*"+str(i)+r"[.、 ]",body) for i in range(1,6)):
+    body=""
+    if note.is_file() and not note.is_symlink() and note.stat().st_nlink==1 and note.stat().st_size<=32768:
+        try:body=note.read_text(encoding="utf8")
+        except (UnicodeError,OSError):pass
+    if body.startswith(task["prompt"]):body=body[len(task["prompt"]):].strip()
+    sections=re.split(r"(?m)^##\s*([1-5])[.、 ][^\n]*\n",body)
+    if sections[1::2]!=list('12345') or not all(s.strip() for s in sections[2::2]):
         error=error or "HANDOFF_INCOMPLETE"
     git("add","--all")
     git("reset","-q",base,"--",handoff)
     diff=git("diff","--cached","--binary","--no-ext-diff","--no-textconv","--no-renames",base,"--")
     check(len(diff)<=4*1024*1024,"PATCH_TOO_LARGE")
-    return dict(version=version,calls=meter.calls,peak=meter.peak,error=error,body=body,
+    return dict(version=version,budget=meter.receipt('offline' if task['smoke'] else final_stage),calls=meter.calls,peak=meter.peak,error=error,body=body,
                 patch=base64.b64encode(diff).decode())
 
 if __name__=="__main__":
@@ -97,11 +122,24 @@ if __name__=="__main__":
         if "__file__" not in globals():
             secret=sys.stdin.buffer.readline(8192).strip()
             if secret:os.environ["PIRTEN_API_KEY"]=secret.decode()
-        with tempfile.TemporaryDirectory(prefix="pirten-job-") as dest:
-            root=Path(dest).resolve()
+        temp=tempfile.TemporaryDirectory(prefix="pirten-job-")
+        root=Path(temp.name).resolve()
+        try:
             extract(sys.stdin.buffer.read(),root)
             result=process(root)
+        finally:
             os.chdir(root.parent)
+            # Windows may hold inherited handles briefly after the CLI exits.
+            for delay in (0.1,0.3,0.8,1.6,3.2,0):
+                try:
+                    temp.cleanup()
+                    break
+                except PermissionError:
+                    if delay:time.sleep(delay)
+                    elif "result" in globals():
+                        result["cleanup"]="CLEANUP_PENDING"
+                        result["error"]=result.get("error") or "CLEANUP_PENDING"
+                    else:raise
     except Exception as exc:
         result={"error":str(exc) if isinstance(exc,ValueError) and re.fullmatch("[A-Z_]+",str(exc)) else type(exc).__name__}
     print(json.dumps(result))

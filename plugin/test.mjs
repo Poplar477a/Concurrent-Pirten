@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {compile,digest,work,lengthState,shouldReview} from './core.mjs'
+import {compile,digest,work,lengthState,shouldReview,budgetIssue,engineeringCheckpoint} from './core.mjs'
 import {captureNote} from './handoff.mjs'
 import {execute,waitForExit,workerRules,location} from './isolation.mjs'
 
@@ -220,7 +220,7 @@ const quote=value=>`'${value.replaceAll("'",`'\\''`)}'`
 const shellFile=(path,lines)=>`printf '%s\\n' ${lines.map(quote).join(' ')} >${quote(path)}`
 function slotFixture(kind){
   const lines=['#!/bin/sh']
-  if(kind==='success')lines.push('mkdir -p "$CODEX_HOME/sessions"')
+  if(kind==='success')lines.push('mkdir -p "$CODEX_HOME/sessions"',`echo '{"type":"token_usage_record","payload":{"usage":{"input_tokens":120}}}' >"$CODEX_HOME/sessions/test.jsonl"`)
   lines.push(kind==='failure'?'exit 7':'exit 0')
   return [
     'set -eu',
@@ -258,6 +258,9 @@ function slotFixture(kind){
     '  test "$rc" -eq 44',
     '  test "$(cat "$tmp/exit.code")" -eq 44',
     '  test ! -e "$home/sessions"',
+    `elif [ ${quote(kind)} = 'missing' ]; then`,
+    '  test "$rc" -eq 79',
+    '  test "$(cat "$tmp/exit.code")" -eq 79',
     'elif [ "$rc" -eq 7 ]; then',
     '  test "$(cat "$tmp/exit.code")" -eq 7',
     'else',
@@ -268,12 +271,25 @@ function slotFixture(kind){
   ].join('\n')
 }
 
-for(const kind of ['preflight','mismatch','success','failure'])test(`slot.sh ${kind} always records its true exit code`,async()=>{
+for(const kind of ['preflight','mismatch','success','missing','failure'])test(`slot.sh ${kind} always records its true exit code`,async()=>{
   // prepare.py normalizes newlines before handing this script to the container.
   const script=fs.readFileSync(new URL('./slot.sh',import.meta.url),'utf8').replaceAll('\r\n','\n')
   await dockerShell(slotFixture(kind),script)
 }, {timeout:45000})
 
+test('budget and tool evidence are required before second review or archive',()=>{
+ const m={calls:21,peakInput:30000,governor:'normal',usageHealthy:true,pendingTools:0,unmatchedTools:0}
+ assert.equal(budgetIssue(m),null)
+ for(const [detail,reason] of [[{pendingTools:1},'TOOL_RESULT_PENDING'],[{unmatchedTools:2},'TOOL_RESULT_PENDING'],
+     [{governor:'invalid'},'TELEMETRY_UNAVAILABLE'],[{usageHealthy:false},'TELEMETRY_UNAVAILABLE'],[{calls:86},'BUDGET_STOP']]){
+   const row={...m,...detail,noteText:'excluded'}
+   const checkpoint=engineeringCheckpoint('id','task1','head',row)
+   assert.equal(checkpoint.issue,reason)
+   assert.equal(checkpoint.requiresReview,true)
+   assert.equal('noteText' in checkpoint,false)
+   assert.equal(shouldReview(row,{exit:0}),false)
+ }
+})
 test('length is measured, never inferred from the plan or tool count',()=>{
  for(const [calls,state] of [[0,'short'],[17,'short'],[18,'ready'],[60,'ready'],[67,'ready'],[68,'handoff'],[100,'limit']]){
    assert.equal(lengthState({calls,peakInput:14000,tools:70}),state)
@@ -303,6 +319,9 @@ for(const kind of ['implement','review','check']){
   const m=JSON.parse(fs.readFileSync(join(f.dir,'slot00.final'))).metrics
   assert.equal(m.archived,true)
   assert.equal(m.lengthState,'short')
+  const checkpoint=JSON.parse(fs.readFileSync(join(f.dir,'slot00.checkpoint.json')))
+  assert.equal(checkpoint.calls,17)
+  assert.equal(checkpoint.base,p.head)
  })
 }
 test('never replay test plans from the previous platform',async()=>{

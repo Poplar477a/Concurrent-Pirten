@@ -168,8 +168,20 @@ export function annotateStream(metrics,exit,reason){
  metrics.error=fault({code:'STREAM_INTERRUPTED',exit,message:'模型响应流中断',detail:reason==='DECODE'?'响应体解码失败':'响应未接收完整',retryable:false,next:'保留现场并检查未提交文件，不自动复投'},'transport')
 }
 const errorRecord=e=>fault(e,'worker')
+export function budgetIssue(m){
+ if(m.governor==='stop'||m.calls>=86||m.peakInput>=225000)return 'BUDGET_STOP'
+ if(m.pendingTools||m.unmatchedTools)return 'TOOL_RESULT_PENDING'
+ if(m.governor==='invalid'||m.usageHealthy===false||m.readError||m.malformedRecords)return 'TELEMETRY_UNAVAILABLE'
+ return null
+}
+export function engineeringCheckpoint(id,slot,base,m){
+ return {version:1,batch:id,slot,base,revision:m.commit,gitAudit:m.gitAudit,archived:!!m.archived,
+  handoffExists:!!m.handoffExists,budget:m.governor,calls:m.calls,peakInput:m.peakInput,lastInput:m.lastInput,
+  pendingTools:m.pendingTools,unmatchedTools:m.unmatchedTools,usageHealthy:m.usageHealthy,
+  issue:budgetIssue(m)||m.error?.code,requiresReview:true}
+}
 export function shouldReview(m,run){
- return run.exit===0&&!run.error&&!run.timedOut&&m.gitAudit==='verified'&&m.gitVerified&&m.sessions===1&&
+ return !budgetIssue(m)&&run.exit===0&&!run.error&&!run.timedOut&&m.gitAudit==='verified'&&m.gitVerified&&m.sessions===1&&
   m.pirtenModelMatched&&m.highEffort&&!m.error&&!m.streamFailure&&!m.providerDenied&&!m.uncommitted&&
   m.outside===0&&m.changed>0&&m.tools>0&&m.calls>0&&lengthState(m)==='short'&&
   m.peakInput>0&&m.peakInput<160000&&Number.isSafeInteger(m.lastInput)&&m.lastInput>0&&!m.secondPass
@@ -310,10 +322,12 @@ export async function work(id,io={}){
             metrics.base=t.prior.head
           }
           metrics.phase='finished'
-          if(['stop','invalid'].includes(metrics.governor)){
+          const issue=budgetIssue(metrics)
+          if(issue){
+            const message={BUDGET_STOP:'达到预算保护线',TOOL_RESULT_PENDING:'工具调用与结果未配对',TELEMETRY_UNAVAILABLE:'用量数据异常或长时间未更新'}[issue]
             metrics.gitAudit='review'
-            metrics.flags.push('budget_stop')
-            metrics.error=fault({code:'BUDGET_STOP',exit,message:'上下文保护停止，保留工作树，不自动重投'},'budget')
+            metrics.flags.push(issue.toLowerCase())
+            metrics.error=fault({code:issue,exit,message:message+'，保留工作树，不自动重投'},'budget')
           }
           if(plan.scope.native){
             metrics.lengthState=lengthState(metrics)
@@ -369,6 +383,7 @@ export async function work(id,io={}){
         const result={slot,exit,seconds:(Date.now()-startedAt)/1000}
         results.push(result)
         writeAtomic(join(dir,slot+'.final'),{result,metrics})
+        if(plan.scope.native&&launched)writeAtomic(join(dir,slot+'.checkpoint.json'),engineeringCheckpoint(id,slot,t.prior?.head||head,metrics))
         if(!loc||metrics.sealed)free(seat,id)
       }
     }

@@ -25,7 +25,8 @@ class Test(unittest.TestCase):
         f.write_bytes(b'b\n')
         diff=p.git(self.repo,'diff','--binary')
         f.write_bytes(b'a\n')
-        self.result=dict(calls=20,body='note',patch=base64.b64encode(diff).decode())
+        self.result=dict(calls=20,body='note',budget=dict(stage="normal",calls=20,peak=10,lastInput=10,
+            pendingTools=0,unmatchedTools=0,callsToStop=66,inputToStop=224990,usageHealthy=True),patch=base64.b64encode(diff).decode())
         self.worker=self.enterContext(patch.object(p,'execute',return_value=self.result))
         self.plan=p.read(root/'examples/plan.json')
         self.plan['parallel']=1
@@ -58,6 +59,7 @@ class Test(unittest.TestCase):
         self.assertTrue((p.HOME/'rate-limit.json').exists())
     def test_short(self):
         self.result.update(calls=17)
+        self.result["budget"]["calls"]=17
         tasks=self.dispatch()
         self.assertTrue(tasks[0]['short'])
         self.assertEqual(tasks[1]['state'],'held')
@@ -66,6 +68,94 @@ class Test(unittest.TestCase):
         self.assertEqual(p.validate(self.plan,1),1)
         self.plan['tasks'][1]['files']=['Validation.py']
         with self.assertRaisesRegex(ValueError,'FILE_OVERLAP'):p.validate(self.plan,2)
+    def test_incomplete_tool(self):
+        self.result['budget']['pendingTools']=1
+        t=self.dispatch()
+        self.assertEqual(t[0]['error'],'TOOL_RESULT_PENDING')
+        self.assertEqual(t[1]['state'],'held')
+        report=self.call('handoff')
+        self.assertTrue(report['evidence'][0]['patch'])
+        with self.assertRaisesRegex(ValueError,'UNSETTLED'):
+            self.call('--receipt',report['receipt'],'apply')
+    def test_no_meter(self):
+        self.result.pop('budget')
+        self.assertEqual(self.dispatch()[0]['error'],'TELEMETRY_UNAVAILABLE')
+    def test_chain(self):
+        self.plan['tasks'].pop()
+        self.dispatch()
+        review=self.call('handoff')
+        key=review['batch']
+        self.commit()
+        new=self.call('--batch',key,'run',str(self.repo.parent/'plan.json'))
+        self.assertEqual(new['parent']['batch'],key)
+        self.assertTrue(new['parent']['baseChanged'])
+        self.assertNotEqual(new['batch'],key)
+    def test_stale_handoff(self):
+        self.plan['tasks'].pop()
+        self.dispatch()
+        key=self.call('handoff')['batch']
+        f=next(p.HOME.glob('*/'+key+'/task1.md'))
+        f.write_text('modified')
+        with self.assertRaisesRegex(ValueError,'HANDOFF_CHANGED'):
+            self.call('--batch',key,'run',str(self.repo.parent/'plan.json'))
+    def test_recover_does_not_relaunch(self):
+        self.dispatch()
+        file=next(p.HOME.glob('*/run-*/status.json'))
+        report=p.read(file)
+        report.pop('pendingReview')
+        report['tasks'][0]['state']='running'
+        report['tasks'][1]['state']='queued'
+        p.write(file,report)
+        with self.assertRaisesRegex(ValueError,'BATCH_IN_PROGRESS'):self.call('handoff')
+        with p.lockfile(p.HOME/'active.lock'):
+            with self.assertRaisesRegex(ValueError,'BUSY'):self.call('recover')
+        self.worker.reset_mock()
+        result=self.call('recover')
+        self.assertEqual([t['state'] for t in result['tasks']],['blocked','held'])
+        self.assertFalse(result['pendingReview'])
+        self.assertTrue(self.call('handoff')['receipt'])
+        self.worker.assert_not_called()
+    def test_preserve_patch_after_base_change(self):
+        self.plan['tasks'].pop()
+        def change(*args):
+            self.commit()
+            return self.result
+        self.worker.side_effect=change
+        task=self.dispatch()[0]
+        self.assertEqual(task['error'],'BASE_CHANGED')
+        self.assertTrue(self.call('handoff')['evidence'][0]['patch'])
+    def test_patch_tamper(self):
+        self.plan['tasks'].pop()
+        self.dispatch()
+        key=self.call('handoff')['batch']
+        next(p.HOME.glob('*/'+key+'/task1.patch')).write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'PATCH_CHANGED'):
+            self.call('--batch',key,'run',str(self.repo.parent/'plan.json'))
+    def test_32_parallel_receipts(self):
+        import threading,io,tarfile,json
+        gate=threading.Barrier(32,timeout=25)
+        self.call('limit','32')
+        self.plan={'parallel':32,'tasks':[dict(task='实现独立模块并分别验证边界输入',
+            files=[f'part{i}.py'],acceptance='执行模块单元测试并记录边界输入结果') for i in range(32)]}
+        def independent(data,cfg,smoke,progress):
+            with tarfile.open(fileobj=io.BytesIO(data)) as obj:
+                item=json.load(obj.extractfile('task.json'))
+            name=item['files'][0]
+            progress(self.result['budget'])
+            gate.wait()
+            delta=f'diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+pass\n'
+            return dict(self.result,body=name,patch=base64.b64encode(delta.encode()).decode())
+        self.worker.side_effect=independent
+        tasks=self.dispatch()
+        self.assertEqual([x['state'] for x in tasks],['review']*32)
+        self.assertEqual(len(set(x['note'] for x in tasks)),32)
+        batch=next(p.HOME.glob('*/run-*'))
+        self.assertEqual(len(list(batch.glob('*.checkpoint.json'))),32)
+        for i,t in enumerate(tasks,1):
+            cp=p.read(batch/f'task{i}.checkpoint.json')
+            self.assertEqual((cp['slot'],cp['changed'],cp['patch']),(i,t['files'],t['patch']))
+        self.assertEqual(self.call('handoff')['handoffs'],[t['files'][0] for t in tasks])
+        self.assertFalse(p.git(self.repo,'status','--porcelain'))
     def test_no_fallback(self):
         self.call('init','docker')
         p.doctor.side_effect=ValueError('IMAGE_CHANGED')

@@ -9,6 +9,39 @@ class Budget(unittest.TestCase):
             self.assertEqual(phase(n-1,p-1),previous)
             self.assertEqual(phase(1,p),label)
             self.assertEqual(phase(n,1),label)
+    def test_health(self):
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d).resolve()
+            m=Meter(home)
+            self.assertEqual(m.poll(final=True),'invalid')
+            m.last_progress-=181
+            self.assertEqual(m.poll(),'invalid')
+            (home/'sessions').mkdir()
+            f=home/'sessions/only.jsonl'
+            f.write_text(json.dumps(dict(type='token_usage_record',payload=dict(usage=dict(input_tokens=240))))+'\n')
+            self.assertEqual(m.poll(),'normal')
+            m.last_progress-=181
+            self.assertEqual(m.poll(),'invalid')
+            with f.open('a') as out:out.write('{"type":"token_usage_record"')
+            self.assertEqual(m.poll(final=True),'invalid')
+    def test_pairs_and_trend(self):
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d).resolve()
+            m=Meter(home)
+            for value in (95000,105000,115000,125000,130000,139000):
+                m.record(dict(type='token_usage_record',payload=dict(usage=dict(input_tokens=value))))
+            self.assertTrue(m.early)
+            def item(typ,key):
+                m.record(dict(type='response_item',payload=dict(type=typ,call_id=key)))
+            item('function_call','a')
+            item('custom_tool_call','b')
+            item('custom_tool_call_output','b')
+            self.assertEqual(len(m.pending),1)
+            self.assertEqual(m.poll(final=True),'invalid')
+            item('function_call_output','a')
+            self.assertFalse(m.pending)
+            item('custom_tool_call_output','a')
+            self.assertEqual(m.poll(),'invalid')
     def test_no_more_exploration(self):
         for stage in ('finish','handoff','commit','stop'):
             for cmd in ['cat src/lib.rs','git status && cat README.md','git diff','git log','git status | head','git add file && git diff; cat src']:

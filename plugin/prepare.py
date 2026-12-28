@@ -65,6 +65,10 @@ governor.write_text(p['budget'])
 import runpy
 (home/'hooks.json').write_text(runpy.run_path(str(governor))['hooks'](tmp))
 runtime=Path('/opt/pirten-runtime')
+# Replace the image's legacy helper only inside this disposable slot.
+helper=runtime/'check_calls.py'
+if helper.resolve()!=helper or not helper.is_file() or helper.stat().st_nlink!=1:sys.exit(43)
+helper.write_text(p['budget'],encoding='utf8')
 skill=home/'skills/session-handoff'
 skill.mkdir(parents=True)
 agents_file,skill_file=home/'AGENTS.md',skill/'SKILL.md'

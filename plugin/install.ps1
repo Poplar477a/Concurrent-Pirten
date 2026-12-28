@@ -21,7 +21,7 @@ if(!$Uninstall){
  if((Test-Path -LiteralPath $dest) -and !(Test-Path -LiteralPath "$dest/.managed")){throw 'Unmanaged plugin folder'}
  New-Item -ItemType Directory -Path $dest -Force | Out-Null
  New-Item -ItemType File -Path "$dest/.managed" -Force | Out-Null
- $modules=Join-Path $HOME '.dsh/profiles/desktop/node_modules/dsh-pirten-workspaces-v270'
+ $modules=Join-Path $HOME '.dsh/profiles/desktop/node_modules/dsh-pirten-workspaces-v280'
  if((Test-Path -LiteralPath $modules) -and !(Test-Path -LiteralPath "$modules/.managed")){throw 'Unmanaged module'}
  New-Item -ItemType Directory -Path $modules -Force|Out-Null
  New-Item -ItemType File -Path "$modules/.managed" -Force|Out-Null
@@ -46,12 +46,12 @@ if(!$Uninstall){
  }finally{Pop-Location}
  $manifest=Join-Path $HOME '.dsh/profiles/desktop/package.json'
  $doc=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
- if(!$doc.dependencies['dsh-pirten-workspaces-v270']){
-   $old=@('dsh-pirten-native','dsh-pirten-workspaces','dsh-pirten-workspaces-v21','dsh-pirten-workspaces-v211','dsh-pirten-workspaces-v22','dsh-pirten-workspaces-v23','dsh-pirten-workspaces-v24','dsh-pirten-workspaces-v25','dsh-pirten-workspaces-v251','dsh-pirten-workspaces-v26','dsh-pirten-workspaces-v261','dsh-pirten-workspaces-v262','dsh-pirten-workspaces-v263','dsh-pirten-workspaces-v264','dsh-pirten-workspaces-v265','dsh-pirten-workspaces-v266','dsh-pirten-workspaces-v267','dsh-pirten-workspaces-v268','dsh-pirten-workspaces-v269','dsh-pirten-workspaces-v2610','dsh-pirten-workspaces-v2611','dsh-pirten-workspaces-v2612','dsh-pirten-workspaces-v2613','dsh-pirten-workspaces-v2614','dsh-pirten-workspaces-v2615') | Where-Object {$doc.dependencies[$_] -eq 'file:../../plugins/dsh-pirten-native'}
+ if(!$doc.dependencies['dsh-pirten-workspaces-v280']){
+   $old=@('dsh-pirten-native','dsh-pirten-workspaces','dsh-pirten-workspaces-v21','dsh-pirten-workspaces-v211','dsh-pirten-workspaces-v22','dsh-pirten-workspaces-v23','dsh-pirten-workspaces-v24','dsh-pirten-workspaces-v25','dsh-pirten-workspaces-v251','dsh-pirten-workspaces-v26','dsh-pirten-workspaces-v261','dsh-pirten-workspaces-v262','dsh-pirten-workspaces-v263','dsh-pirten-workspaces-v264','dsh-pirten-workspaces-v265','dsh-pirten-workspaces-v266','dsh-pirten-workspaces-v267','dsh-pirten-workspaces-v268','dsh-pirten-workspaces-v269','dsh-pirten-workspaces-v2610','dsh-pirten-workspaces-v2611','dsh-pirten-workspaces-v2612','dsh-pirten-workspaces-v2613','dsh-pirten-workspaces-v2614','dsh-pirten-workspaces-v2615','dsh-pirten-workspaces-v270') | Where-Object {$doc.dependencies[$_] -eq 'file:../../plugins/dsh-pirten-native'}
    foreach($legacy in $old){$doc.dependencies.Remove($legacy)}
-   $doc.dependencies['dsh-pirten-workspaces-v270']='file:../../plugins/dsh-pirten-native'
+   $doc.dependencies['dsh-pirten-workspaces-v280']='file:../../plugins/dsh-pirten-native'
    if($doc.dsh.profile.bundles){
-     $doc.dsh.profile.bundles=@($doc.dsh.profile.bundles | ForEach-Object {if($_ -in $old){'dsh-pirten-workspaces-v270'}else{$_}} | Select-Object -Unique)
+     $doc.dsh.profile.bundles=@($doc.dsh.profile.bundles | ForEach-Object {if($_ -in $old){'dsh-pirten-workspaces-v280'}else{$_}} | Select-Object -Unique)
    }
    $stage=$manifest+'.'+[guid]::NewGuid()
    [IO.File]::WriteAllText($stage,($doc|ConvertTo-Json -Depth 40))

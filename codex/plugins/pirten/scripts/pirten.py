@@ -119,7 +119,15 @@ def local_engine():
         endpoint=command(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"]).decode().strip()
     check(endpoint.startswith(("npipe:////./pipe/","unix:///")),"LOCAL_DOCKER_REQUIRED")
 
-def execute(data,cfg,smoke):
+def safe_meter(row):
+    stage=row.get("stage")
+    check(stage in {"normal","warn","finish","handoff","commit","stop","invalid","offline"},"BAD_STAGE")
+    nums=("calls","peak","lastInput","pendingTools","unmatchedTools","callsToStop","inputToStop")
+    check(all(type(row.get(k))==int and row[k]>=0 for k in nums),"BAD_USAGE")
+    return {**{k:row[k] for k in nums},"stage":stage,"earlyWarning":row.get("earlyWarning") is True,
+            "usageHealthy":row.get("usageHealthy") is True}
+
+def execute(data,cfg,smoke,progress=None):
     env=environment(smoke)
     if cfg["mode"]=="docker":
         local_engine()
@@ -129,17 +137,33 @@ def execute(data,cfg,smoke):
         args += [cfg["image"],"-I","-B","-c",(HERE/"worker.py").read_text(encoding="utf8")]
     else:
         args=[sys.executable,"-I","-B",str(HERE/"worker.py")]
-    result=command(args,data,cwd=HERE,env=env,timeout=2300)
-    return json.loads(result)
+    # Consume accounting events during execution. Only the final record can carry a patch.
+    with sp.Popen(args,cwd=HERE,env=env,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.DEVNULL) as proc:
+        timer=threading.Timer(2300,proc.kill)
+        timer.start()
+        try:
+            with proc.stdin as stream:stream.write(data)
+            result=None
+            for line in proc.stdout:
+                obj=json.loads(line)
+                check(result is None,"DUPLICATE_RESULT")
+                if "stage" in obj:
+                    if progress:progress(safe_meter(obj))
+                else:result=obj
+            check(proc.wait()==0 and isinstance(result,dict),"WORKER_TRANSPORT")
+            return result
+        finally:
+            timer.cancel()
+            if proc.poll() is None:proc.kill()
 
-def audit(repo,patch,owned):
+def audit(repo,patch,owned,check_index=True):
     check(patch and len(patch)<=4194304 and not SECRET.search(patch),"EMPTY_OR_SENSITIVE_PATCH")
     check(not re.search(rb"(?m)^(?:new file mode|new mode|deleted file mode) (?:120000|160000)",patch),"INVALID_MODE")
     stats=git(repo,"apply","--numstat","-z","-",content=patch)
     names=[s.split(b"\t",2)[2].decode() for s in stats.split(b"\0")[:-1]]
     check(names and len(names)==len(set(names)) and set(names)<=set(owned),"OUTSIDE_OWNERSHIP")
     for name in names:boundary(name)
-    git(repo,"apply","--check","--index","-",content=patch)
+    if check_index:git(repo,"apply","--check","--index","-",content=patch)
     return names
 
 def dpapi(raw,protect):
@@ -181,11 +205,11 @@ def doctor(cfg):
     else:
         cli=[shutil.which("codex.exe" if os.name=="nt" else "codex") or "codex"]
     helptext=command(cli+["exec","--help"])
-    check(all(x in helptext for x in (b"--no-subagents",b"--effort",b"--sandbox")),"UNSUPPORTED_CLI")
+    check(all(x in helptext for x in (b"--no-subagents",b"--effort",b"--sandbox",b"--dangerously-bypass-hook-trust")),"UNSUPPORTED_CLI")
     return {"mode":cfg["mode"],"limit":cfg["limit"],"credentialPresent":bool(os.getenv("PIRTEN_API_KEY") or
         (os.name=="nt" and (HOME/"free.dpapi").is_file())),"cli":True}
 
-def run(repo,state,cfg,plan,smoke):
+def run(repo,state,cfg,plan,smoke,parent=None):
     n=validate(plan,cfg["limit"])
     doctor(cfg)
     clean(repo)
@@ -198,12 +222,16 @@ def run(repo,state,cfg,plan,smoke):
     batch=state/(("smoke-" if smoke else "run-")+uuid.uuid4().hex)
     batch.mkdir()
     stop=threading.Event()
-    report={"batch":batch.name,"base":base,"mode":cfg["mode"],"parallel":n,"smoke":smoke,
+    report={"batch":batch.name,"parent":parent,"base":base,"mode":cfg["mode"],"parallel":n,"smoke":smoke,
             "tasks":[dict(job,state="queued") for job in plan["tasks"]]}
     mutex=threading.Lock()
     def update(i,**kwargs):
         with mutex:
-            report["tasks"][i].update(kwargs)
+            entry=report["tasks"][i]
+            entry.update(kwargs)
+            if entry["state"] in ("held","blocked","review") or "budget" in kwargs:
+                write(batch/("task%d.checkpoint.json"%(i+1)),dict(version=1,batch=batch.name,
+                      parent=parent,base=base,slot=i+1,requiresReview=True,**entry))
             write(batch/"status.json",report)
     write(batch/"status.json",report)
     if not smoke:write(state/"latest.json",batch.name)
@@ -215,22 +243,37 @@ def run(repo,state,cfg,plan,smoke):
             return
         update(i,state="running")
         try:
-            result=execute(payload(data,job,slot,cfg["mode"],smoke),cfg,smoke)
+            result=execute(payload(data,job,slot,cfg["mode"],smoke),cfg,smoke,
+                           lambda m:update(i,budget=m,calls=m["calls"],peak=m["peak"]))
+            if result.get("budget"):
+                meter=safe_meter(result["budget"])
+                update(i,budget=meter)
+                if not smoke:
+                    if meter["stage"]=="stop":result["error"]=result.get("error") or "BUDGET_STOP"
+                    if meter["pendingTools"] or meter["unmatchedTools"]:result["error"]=result.get("error") or "TOOL_RESULT_PENDING"
+                    if not meter["usageHealthy"] or meter["stage"] in ("invalid","offline") or meter["calls"]!=result.get("calls"):
+                        result["error"]=result.get("error") or "TELEMETRY_UNAVAILABLE"
+            elif not smoke:
+                result["error"]=result.get("error") or "TELEMETRY_UNAVAILABLE"
             if result.get("error")=="RATE_LIMIT":
                 stop.set()
                 write(HOME/"rate-limit.json",{"at":int(time.time())})
             body=result.get("body","")
-            check(not SECRET.search(body.encode()),"SENSITIVE_HANDOFF")
+            if SECRET.search(body.encode()):
+                body=""
+                result["error"]=result.get("error") or "SENSITIVE_HANDOFF"
             (batch/(slot+".md")).write_text(body,encoding="utf8")
             calls=result.get("calls",0)
-            update(i,calls=calls,peak=result.get("peak",0),short=not smoke and calls<18)
+            update(i,calls=calls,peak=result.get("peak",0),short=not smoke and calls<18,note=sha(body.encode()),handoffExists=bool(body.strip()))
             if result.get("error"):stop.set()
             if not smoke and calls<18:stop.set()
             if not result.get("patch"):raise ValueError(result.get("error") or "NO_PATCH")
             patch=base64.b64decode(result["patch"],validate=True)
-            check(head(repo)==base,"BASE_CHANGED")
-            changed=audit(repo,patch,job["files"])
+            changed=audit(repo,patch,job["files"],check_index=False)
             (batch/(slot+".patch")).write_bytes(patch)
+            update(i,changed=changed,patch=sha(patch))
+            check(head(repo)==base,"BASE_CHANGED")
+            git(repo,"apply","--check","--index","-",content=patch)
             update(i,state="blocked" if result.get("error") else "review",error=result.get("error"),
                    changed=changed,patch=sha(patch),note=sha(body.encode()))
         except Exception as e:
@@ -256,17 +299,38 @@ def records(repo,state,args):
     report=read(batch/"status.json")
     check(report["batch"]==key and not report["smoke"],"BATCH_MISMATCH")
     if action=="status":return report
+    if action=="recover":
+        # Caller holds the global OS lock. Never restart or mark interrupted work complete.
+        check(read(state/"latest.json")==key,"NOT_LATEST")
+        for i,entry in enumerate(report["tasks"],1):
+            if entry["state"] not in ("running","queued"):continue
+            entry.update(state="held" if entry["state"]=="queued" else "blocked",
+                         error="ORCHESTRATOR_INTERRUPTED")
+            write(batch/("task%d.checkpoint.json"%i),dict(version=1,batch=key,base=report["base"],
+                  slot=i,parent=report.get("parent"),requiresReview=True,**entry))
+        if "pendingReview" not in report:
+            report["pendingReview"]=all(t["state"]=="review" for t in report["tasks"])
+        write(batch/"status.json",report)
+        return report
     notes=[]
     for i,entry in enumerate(report["tasks"],1):
         f=batch/("task%d.md"%i)
         body=f.read_text(encoding="utf8") if f.exists() else ""
         check(not SECRET.search(body.encode()),"SENSITIVE_HANDOFF")
         if entry.get("note"):check(sha(body.encode())==entry["note"],"HANDOFF_CHANGED")
+        if entry.get("patch"):
+            check(sha((batch/("task%d.patch"%i)).read_bytes())==entry["patch"],"PATCH_CHANGED")
         notes.append(body)
     proof=sha((json.dumps(report)+json.dumps(notes)).encode())
+    if action=="verify-read":
+        check((batch/"read.json").exists() and read(batch/"read.json")==proof,"READ_HANDOFF")
+        return proof
     if action=="handoff":
+        check("pendingReview" in report and all(t["state"] not in ("running","queued") for t in report["tasks"]),"BATCH_IN_PROGRESS")
         write(batch/"read.json",proof)
-        return {"batch":key,"handoffs":notes,"receipt":proof}
+        return {"batch":key,"handoffs":notes,"receipt":proof,"base":report["base"],
+                "baseChanged":head(repo)!=report["base"],"parent":report.get("parent"),
+                "evidence":[{k:t.get(k) for k in ("state","error","budget","changed","patch","handoffExists")} for t in report["tasks"]]}
     check(not report.get("applied") and report.get("pendingReview"),"UNSETTLED")
     check((batch/"read.json").exists() and read(batch/"read.json")==args.receipt==proof,"READ_HANDOFF")
     check(head(repo)==report["base"],"BASE_CHANGED")
@@ -290,7 +354,7 @@ def main():
     p.add_argument("--batch")
     p.add_argument("--receipt")
     p.add_argument("--image")
-    p.add_argument("action",choices=["source","init","limit","credential","doctor","plan","run","status","handoff","apply","smoke","resume-quota"])
+    p.add_argument("action",choices=["source","init","limit","credential","doctor","plan","run","status","recover","handoff","apply","smoke","resume-quota"])
     p.add_argument("value",nargs="?")
     p.add_argument("extra",nargs="*")
     args=p.parse_args()
@@ -323,7 +387,7 @@ def main():
         with lockfile(HOME/"active.lock"):write(cfgfile,cfg)
         return {"mode":args.value,"profile":str(cfgfile)}
     if args.action in ("status","handoff"):return records(repo,state,args)
-    if args.action=="apply":
+    if args.action in ("apply","recover"):
         with lockfile(HOME/"active.lock"):return records(repo,state,args)
     check(cfgfile.is_file(),"INITIALIZE_MODE_FIRST")
     cfg=read(cfgfile)
@@ -353,11 +417,16 @@ def main():
         snapshot(repo,base)
         return {"mode":cfg["mode"],"base":base,"parallel":width,"count":len(plan["tasks"]),"dispatched":False}
     with lockfile(HOME/"active.lock"):
+        parent=None
         if not smoke and (state/"latest.json").exists():
             previous=records(repo,state,argparse.Namespace(action="status",batch=None))
             check(previous.get("applied") or args.batch==previous["batch"] and all(t["state"] not in ("running","queued") for t in previous["tasks"]) and
                   (state/previous["batch"]/"read.json").exists(),"REVIEW_PREVIOUS_BATCH")
-        return run(repo,state,cfg,plan,smoke)
+            if not previous.get("applied"):
+                records(repo,state,argparse.Namespace(action="verify-read",batch=args.batch))
+            parent={"batch":previous["batch"],"base":previous["base"],"baseChanged":head(repo)!=previous["base"],
+                    "applied":bool(previous.get("applied"))}
+        return run(repo,state,cfg,plan,smoke,parent)
 
 if __name__=="__main__":
     try:

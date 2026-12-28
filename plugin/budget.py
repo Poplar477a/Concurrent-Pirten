@@ -9,31 +9,98 @@ def phase(calls,peak):
     return 'normal'
 
 class Meter:
+    """Read complete ledger lines only. Keep aggregate counts, never save tool payloads."""
     def __init__(self,home):
         self.base=home/'sessions'
-        self.calls=self.peak=self.offset=0
+        self.calls=self.peak=self.offset=self.last=0
         self.path=None
+        self.pending={}
+        self.tools=self.results=self.unmatched=0
+        self.last_progress=self.last_usage=time.monotonic()
+        self.partial=False
+        self.samples=[]
+        self.early=False
+
+    def record(self,record):
+        kind=record.get('type')
+        data=record.get('payload',{})
+        if kind=='token_usage_record':
+            value=data['usage']['input_tokens']
+            if type(value)!=int or value<0:raise ValueError()
+            self.calls+=1
+            self.last=value
+            self.peak=max(self.peak,value)
+            self.last_progress=self.last_usage=time.monotonic()
+            self.samples=(self.samples+[value])[-6:]
+            # A sustained rise can warn earlier, never postpone a fixed limit.
+            if len(self.samples)==6 and value>=120000 and all(
+                b>a for a,b in zip(self.samples,self.samples[1:])) and 2*value-self.samples[0]>=180000:
+                self.early=True
+        elif kind=='response_item':
+            typ=data.get('type')
+            if typ not in ('function_call','custom_tool_call','local_shell_call',
+                           'function_call_output','custom_tool_call_output','local_shell_call_output'):return
+            key=data.get('call_id') or data.get('id')
+            if not isinstance(key,str) or not key:
+                self.unmatched+=1
+                return
+            if typ.endswith('_output'):
+                self.results+=1
+                if self.pending.get(key)!=typ[:-7]:self.unmatched+=1
+                else:
+                    del self.pending[key]
+                    if not self.pending:self.last_progress=time.monotonic()
+            else:
+                self.tools+=1
+                if key in self.pending:self.unmatched+=1
+                self.pending[key]=typ
+
     def read(self):
-        if not self.path:
-            paths=list(self.base.rglob('*.jsonl'))
-            if not paths:return 'normal'
-            if len(paths)!=1:raise ValueError()
-            self.path=paths[0]
+        paths=list(self.base.rglob('*.jsonl'))
+        if not paths and not self.path:return 'normal'
+        if len(paths)!=1 or self.path and paths[0]!=self.path:raise ValueError()
+        self.path=paths[0]
         if self.path.resolve()!=self.path or self.path.stat().st_size<self.offset:raise ValueError()
         with self.path.open('rb') as f:
             f.seek(self.offset)
             while True:
                 line=f.readline()
-                if not line.endswith(b'\n'):break
+                self.partial=bool(line and not line.endswith(b'\n'))
+                if not line or self.partial:break
+                if line.strip() and (b'"token_usage_record"' in line or b'"response_item"' in line):
+                    self.record(json.loads(line))
                 self.offset=f.tell()
-                if b'"token_usage_record"' not in line:continue
-                record=json.loads(line)
-                if record.get('type')!='token_usage_record':continue
-                self.calls+=1
-                value=record['payload']['usage']['input_tokens']
-                if type(value)!=int or value<0:raise ValueError()
-                self.peak=max(self.peak,value)
-        return phase(self.calls,self.peak)
+        stage=phase(self.calls,self.peak)
+        return 'warn' if self.early and stage=='normal' else stage
+
+    def poll(self,final=False):
+        try:stage=self.read()
+        except (ValueError,TypeError,OSError,KeyError,AttributeError):return 'invalid'
+        if stage=='stop':return stage
+        if self.unmatched:return 'invalid'
+        if final:
+            if self.partial or self.pending or not self.calls:return 'invalid'
+        elif (time.monotonic()-self.last_usage>=600 or
+              not self.pending and time.monotonic()-self.last_progress>=180):
+            return 'invalid'
+        return stage
+
+    def receipt(self,stage):
+        return dict(stage=stage,calls=self.calls,peak=self.peak,lastInput=self.last,
+                    pendingTools=len(self.pending),unmatchedTools=self.unmatched,
+                    usageHealthy=bool(self.calls and stage!='invalid'),earlyWarning=self.early,
+                    callsToStop=max(0,86-self.calls),inputToStop=max(0,225000-self.peak))
+
+def report(home):
+    m=Meter(home)
+    stage=m.poll()
+    if stage=='invalid' or not m.calls:
+        print('API_CALLS=UNKNOWN STATUS=TELEMETRY_UNAVAILABLE')
+        return 2
+    status={'normal':'OK','warn':'WARN','finish':'WRAP_UP_SOON','handoff':'HANDOFF_NOW',
+            'commit':'COMMIT_ONLY','stop':'STOP'}[stage]
+    print(f'API_CALLS={m.calls}/100 STATUS={status} PEAK_INPUT={m.peak}/250000 PENDING_TOOLS={len(m.pending)}')
+    return 0
 
 def allowed(stage,tool,args):
     if stage in ('normal','warn'):return True
@@ -52,13 +119,13 @@ def allowed(stage,tool,args):
         if re.search(r'[|&<>$()' + chr(96) + ']',line):return False
         if re.fullmatch(r'git (?:--no-pager )?(?:status(?: --(?:short|porcelain)| -sb)?|diff(?: --(?:cached|staged))? --(?:stat|check|name-only)|rev-parse (?:--short )?HEAD|log -1 --oneline)',line):continue
         if re.fullmatch(r'git (?:add|commit) [^\r\n]{1,900}',line) and not re.search(r'--(?:amend|interactive|edit|patch|verbose)| -[ipve]\b',line):continue
-        if line=='python3 /opt/pirten-runtime/check_calls.py':continue
+        if line in ('python3 /opt/pirten-runtime/check_calls.py','python ../check_calls.py','python3 ../check_calls.py'):continue
         if stage=='finish' and re.match(r'^(?:rustc |cargo test\b|node --test\b|python3 -m (?:pytest|unittest)\b|ctest\b)',line):continue
         return False
     return True
 
 def notify(m,stage):
-    return ('DSH 预算 '+str(m.calls)+' 次，输入峰值 '+str(m.peak)+'。'+{
+    return ('工作槽预算 '+str(m.calls)+' 次，输入峰值 '+str(m.peak)+'。'+{
       'warn':'停止长输出，压缩检索范围，立即准备可提交的最小成果。',
       'finish':'停止扩读，限现有范围内补丁、短测试和 Git 收尾。用 apply_patch 写文件。',
       'handoff':'立即交接。只允许 apply_patch 保存现有工作和本槽交接、Git 核验与提交，随后直接回复结束。',
@@ -68,7 +135,10 @@ def notify(m,stage):
 def hook(home):
     event=json.load(sys.stdin)
     m=Meter(home)
-    stage=m.read()
+    stage=m.poll()
+    if stage=='invalid':
+        print('预算记录异常，暂停工具调用。',file=sys.stderr)
+        return 2
     if stage=='normal':return 0
     message=notify(m,stage)
     if not allowed(stage,event.get('tool_name'),event.get('tool_input') or {}):
@@ -98,7 +168,7 @@ def save(tmp,m,stage):
     target=tmp/'budget.json'
     f=target.with_suffix('.'+str(os.getpid())+'.tmp')
     with f.open('x') as out:
-        json.dump(dict(stage=stage,calls=m.calls,peak=m.peak),out)
+        json.dump(m.receipt(stage),out)
     f.replace(target)
     if stage in ('handoff','commit','stop'):checkpoint(tmp,m)
 
@@ -123,16 +193,18 @@ def run(home,tmp,cmd):
     signal.signal(signal.SIGTERM,halt)
     try:
         while p.poll() is None:
-            stage=m.read()
-            if stage!=last:
+            stage=m.poll()
+            stamp=(stage,m.calls,len(m.pending))
+            if stamp!=last:
                 save(tmp,m,stage)
-                last=stage
-            if stage=='stop':
+                last=stamp
+            if stage in ('stop','invalid'):
                 halt()
-                return 78
+                return 78 if stage=='stop' else 79
             time.sleep(0.45)
-        save(tmp,m,m.read())
-        return p.returncode
+        stage=m.poll(final=True)
+        save(tmp,m,stage)
+        return p.returncode or {'stop':78,'invalid':79}.get(stage,0)
     except Exception:
         halt()
         save(tmp,m,'invalid')
@@ -169,14 +241,22 @@ def closeout(home,tmp):
     print(json.dumps(dict(decision='block',reason='本槽还缺少可用交接正文。只用 apply_patch 将 '+name+' 改写为实际五节交接，正文不超过 3000 字。按已有证据如实写明验证和剩余项，不扩展任务、不提交交接文件，随后结束。')))
     return 0
 
-def hooks(tmp):
+def hooks(tmp,standalone=False):
     def command(action):
-        return [{'hooks':[{'type':'command','command':'python3 -I -B '+str(tmp/'budget.py')+' '+action,'timeout':8}]}]
+        import shlex
+        argv=[sys.executable if standalone else 'python3','-I','-B',str(tmp/'budget.py'),action]
+        if os.name=='nt':
+            if any(re.search(r'[&|<>^%!$"\x60\r\n]',s) for s in argv):raise ValueError('UNSAFE_HOOK_PATH')
+            cmd=sp.list2cmdline(argv)
+        else:cmd=' '.join(shlex.quote(s) for s in argv)
+        return [{'hooks':[{'type':'command','command':cmd,'timeout':8}]}]
+    if standalone:return json.dumps({'hooks':{'PreToolUse':command('hook')}})
     return json.dumps({'hooks':{'PreToolUse':command('hook'),'Stop':command('closeout')}})
 
 if __name__=='__main__':
     try:
-        home=Path(os.environ['CODEX_HOME'])
+        home=Path(os.environ['CODEX_HOME']).resolve()
+        if len(sys.argv)==1:sys.exit(report(home))
         tmp=Path(__file__).resolve().parent
         if sys.argv[1]=='closeout':
             try:sys.exit(closeout(home,tmp))
@@ -185,5 +265,5 @@ if __name__=='__main__':
         if sys.argv[1]=='run':sys.exit(run(home,tmp,sys.argv[2:]))
         sys.exit(44)
     except Exception:
-        print('DSH budget check failed. Stop and preserve work.',file=sys.stderr)
+        print('Worker budget check failed. Stop and preserve work.',file=sys.stderr)
         sys.exit(2)

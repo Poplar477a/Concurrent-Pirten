@@ -4,7 +4,7 @@ const clock=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false})
 const date=t=>new Date(t).toLocaleString('zh-CN',{hour12:false})
 const duration=s=>s==null?'—':Math.floor(s/60)+' 分 '+Math.floor(s%60)+' 秒'
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-const flags={rules_changed:'本槽规则缺失或内容改变',budget_stop:'上下文保护停止 · 保留现场',second_pass_incomplete:'追加复核未完成，保留现场',length_short:'低于 18 次，暂停扩容',length_unknown:'调用计数无法核实',length_handoff:'已到交接线',length_limit:'已到平台上限',stream_interrupted:'模型响应流中断',rate_limited:'服务端限流',startup_error:'启动失败，停止派发',interrupted:'批次已中止，未确认模型调用',not_started:'未派发',batch_frozen:'因批次冻结未派发',preparation_failed:'容器准备失败',execution_timeout:'等待退出文件超时',execution_error:'执行阶段异常',provider_denied:'服务端拒绝请求',archive_or_run_failed:'执行或归档异常',seal_failed:'容器封存失败',worker_rejected:'工作进程异常',git_invalid:'Git 归属校验失败',session_count:'会话数量异常',audit_review:'Git 审计需复核',exit_unknown:'无退出记录',nonzero_exit:'执行失败',usage_unknown:'暂无调用数据',below_18:'低于 18 次',handoff_required:'达到预算交接线',limit_reached:'达到上限',no_tools_seen:'未检测到工具调用',no_committed_diff:'无提交差异',dirty:'存在未提交改动',outside_ownership:'变更越界'}
+const flags={telemetry_unavailable:'用量记录异常',tool_result_pending:'工具结果未配对',rules_changed:'本槽规则缺失或内容改变',budget_stop:'上下文保护停止 · 保留现场',second_pass_incomplete:'追加复核未完成，保留现场',length_short:'低于 18 次，暂停扩容',length_unknown:'调用计数无法核实',length_handoff:'已到交接线',length_limit:'已到平台上限',stream_interrupted:'模型响应流中断',rate_limited:'服务端限流',startup_error:'启动失败，停止派发',interrupted:'批次已中止，未确认模型调用',not_started:'未派发',batch_frozen:'因批次冻结未派发',preparation_failed:'容器准备失败',execution_timeout:'等待退出文件超时',execution_error:'执行阶段异常',provider_denied:'服务端拒绝请求',archive_or_run_failed:'执行或归档异常',seal_failed:'容器封存失败',worker_rejected:'工作进程异常',git_invalid:'Git 归属校验失败',session_count:'会话数量异常',audit_review:'Git 审计需复核',exit_unknown:'无退出记录',nonzero_exit:'执行失败',usage_unknown:'暂无调用数据',below_18:'低于 18 次',handoff_required:'达到预算交接线',limit_reached:'达到上限',no_tools_seen:'未检测到工具调用',no_committed_diff:'无提交差异',dirty:'存在未提交改动',outside_ownership:'变更越界'}
 const labels={blocked_403:'服务端拒绝 · 403',blocked_auth:'服务端拒绝',pending:'执行中或排队',finished:'执行已结束',needs_review:'待核对',preflight_failed:'预检失败'}
 async function api(path){
  const r=await fetch(path,{headers:{'X-Pirten-View':'1'},signal:AbortSignal.timeout(50000)})
@@ -95,6 +95,10 @@ function render(b,data){
    const slotLabel=(b?.layout?'第 '+(Math.floor(index/b.layout.size)+1)+' 组 · ':'')+esc(r.slot)
    const task=promptBlock((r.sourceBatch||b.id)+'/'+r.slot,r.queued||r.notStarted?'计划指令 · 未下发':r.interrupted?'任务指令 · 已中止':'查看下发指令',r.summary)
    const alerts=(r.flags||[]).filter(f=>!pending||['handoff_required','limit_reached','outside_ownership'].includes(f))
+   if(r.earlyWarning)alerts.push('输入增长过快，提前预警')
+   if(r.usageHealthy===false)alerts.push('用量待核实')
+   if(r.pendingTools||r.unmatchedTools)alerts.push('待返回 '+fmt(r.pendingTools)+' · 未配对 '+fmt(r.unmatchedTools))
+   if(r.checkpointSaved)alerts.push('已记录预算检查点')
    if(r.governor && r.governor!=='normal')alerts.push(({warn:'限制扩读',finish:'收尾中',handoff:'交接保护',commit:'仅限提交',stop:'保护停机',invalid:'预算异常'})[r.governor]||'预算核验')
    else if(r.budget==='wrap')alerts.push('开始收尾')
    if(r.readError)alerts.push('读取异常')
@@ -103,7 +107,10 @@ function render(b,data){
     if(r.notStarted)return '<div class="skipped"><b>'+slotLabel+'</b><span class="badge warn">'+label+'</span>'+task+(r.pauseReason?'<div class="issue">⚠ 冻结原因：'+esc(flags[r.pauseReason]||r.pauseReason)+'</div>':'')+'</div>'
    return '<div class="row"><div><strong>'+slotLabel+'</strong><p><span class="badge '+(r.exit?'bad':alerts.length?'warn':r.exit===0?'ok':'')+'">'+label+'</span></p><small>'+ (pending?'批次已用 '+duration((Date.now()-b.start)/1000):duration(r.seconds))+'</small></div>'+
      gauge('API 调用',r.calls,100,18,'',r.secondPass?'同会话复核 '+fmt(r.secondPass.before)+' → '+fmt(r.calls)+' · '+note:note)+gauge('单次输入峰值',r.peakInput,250000,180000,'green','180K 交接')+
-     '<div><small>工具调用 / 返回</small><p><strong>'+fmt(r.tools)+' / '+fmt(r.toolResults)+'</strong></p><small>最近输入 '+fmt(r.lastInput)+'</small></div>'+
+     '<div><small>工具调用 / 返回</small><p><strong>'+fmt(r.tools)+' / '+fmt(r.toolResults)+'</strong></p><small>最近输入 '+fmt(r.lastInput)+'</small><br><small>'+(
+        r.usageHealthy===true&&Number.isInteger(r.calls)&&Number.isInteger(r.peakInput)?
+        '距保护停止 '+fmt(Math.max(0,86-r.calls))+' 次 / '+fmt(Math.max(0,225000-r.peakInput))+' 输入':'保护余量待核实')+
+        '</small><br><small>'+(r.handoffExists?'交接文件存在':'交接文件待核验')+'</small></div>'+
      '<div><small>提交变更</small><p><strong>'+fmt(r.changed)+' 个文件</strong></p><small>未提交 '+fmt(r.dirtyCount)+' 个 · 越界 '+fmt(r.outside)+' 个'+(r.supplemented?' · 补充审计':'')+'</small></div>'+
      task+audit(r)+(r.rulesVerified?'<div class="issue">AGENTS.md 与 SKILL.md 校验一致'+(r.handoffReminded?' · 已提醒补写交接':'')+'</div>':'')+(r.completion?'<div class="issue">DSH 任务判断 · '+esc(({complete:'已完成',continue:'需要接续',blocked:'受阻',uncertain:'证据不足',pending:'等待 DSH 读交接',unknown:'缺少可用交接正文',notStarted:'未启动'})[r.completion.state]||'待核验')+' '+esc(r.completion.reason||'')+'</div>':'')+(r.error?'<div class="issue">'+esc([r.error.stage,r.error.code,r.error.message,r.error.details].filter(Boolean).join(' · '))+'</div>':'')+(alerts.length?'<div class="issue">⚠ '+alerts.map(f=>esc(flags[f]||f)).join(' · ')+'</div>':'')+'</div>'
  }).join('')||'通过插件启动任务后，这里会自动显示调用状态。'

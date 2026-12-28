@@ -80,10 +80,20 @@ def main():
             if capture:
                 row['rulesHash']=rules_digest(home/(key+'-'+slot))
                 row['handoffReminded']=(err.parent/'handoff-reminded').is_file()
+            if capture:row['usageHealthy']=False
             receipt=err.parent/'budget.json'
-            if receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size<256:
+            if receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size<1024:
                 try:
-                    stage=json.loads(receipt.read_text()).get('stage')
+                    gov=json.loads(receipt.read_text())
+                    stage=gov.get('stage')
+                    for name in ('pendingTools','unmatchedTools'):
+                        if type(gov.get(name))==int and gov[name]>=0:row[name]=gov[name]
+                    for name in ('earlyWarning','usageHealthy'):
+                        if type(gov.get(name))==bool:row[name]=gov[name]
+                    if capture and (gov.get('calls')!=row.get('calls') or gov.get('peak')!=row.get('peakInput')
+                                    or not row.get('governor') or not row.get('calls')):
+                        row['usageHealthy']=False
+                    row['checkpointSaved']=(err.parent/'budget.checkpoint').is_file()
                     if stage in ('normal','warn','finish','handoff','commit','stop','invalid'):row['governor']=stage
                 except (OSError,ValueError,AttributeError): pass
             for stamp in ("start","end"):
