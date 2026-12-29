@@ -23,6 +23,13 @@ for object_format in ('sha1', 'sha256'):
         repo.mkdir()
         env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL', 'DOCKER_HOST', 'SystemRoot') if key in os.environ}
         env['HOME'] = temp
+        if os.name == 'nt':
+            # Path.home() uses USERPROFILE and the Docker client needs its local context.
+            env['USERPROFILE'] = temp
+            env['DOCKER_CONFIG'] = os.environ.get('DOCKER_CONFIG', str(Path.home()/'.docker'))
+            for key in ('TEMP', 'TMP', 'PATHEXT', 'COMSPEC', 'LOCALAPPDATA', 'APPDATA'):
+                if key in os.environ:
+                    env[key] = os.environ[key]
         def git(*args):
             return subprocess.check_output(['git', '-C', str(repo), *args], env=env, stderr=subprocess.DEVNULL)
         def call(*args, status=0):
@@ -48,7 +55,7 @@ for object_format in ('sha1', 'sha256'):
         batch.mkdir()
         (state/'latest.json').write_text(json.dumps(batch_id))
         body = '\n'.join('## %d. fixture\nchecked' % n for n in range(1, 6))
-        (batch/'task1.md').write_text(body)
+        (batch/'task1.md').write_bytes(body.encode())
         for early_stop, valid in ((True, False), (False, False), (False, True)):
             candidate = b'value = 2\nbad = '+(b'False' if valid else b'True')+b'\nstop = '+(b'True' if early_stop else b'False')+b'\n'
             (repo/'count.py').write_bytes(candidate)

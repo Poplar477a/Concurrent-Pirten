@@ -94,7 +94,8 @@ def snapshot(repo,base,output=None,*,meta=None):
             for x in name.split("/")) and not re.fullmatch(r"HANDOFF-task\d+\.md",name,re.I),"PROTECTED_SOURCE")
         check(name.casefold() not in paths and "\\" not in name and ":" not in name,"SOURCE_COLLISION")
         paths.add(name.casefold())
-    git(repo,"archive","--format=tar","--output="+str(output),base)
+    # Git for Windows otherwise rewrites LF blobs on export, breaking the tree proof.
+    git(repo,"-c","core.autocrlf=false","archive","--format=tar","--output="+str(output),base)
     # Scan each full member in a read-only mapping, including matches across chunk boundaries.
     with tarfile.open(output,mode="r:") as tar, mmap.mmap(tar.fileobj.fileno(),0,access=mmap.ACCESS_READ) as view:
         seen=set()

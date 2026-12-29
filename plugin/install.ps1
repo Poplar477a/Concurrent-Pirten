@@ -6,6 +6,12 @@ $dest=Join-Path $HOME '.dsh/plugins/dsh-pirten-native'
 $original=[IO.File]::ReadAllText($profileFile)
 $pattern='(?ms)^# BEGIN dsh-pirten managed\r?\n.*?^# END dsh-pirten managed\r?\n?'
 $clean=[regex]::Replace($original,$pattern,'')
+# A freshly initialized DSH profile has a standalone empty YAML sequence.
+# Restore it on uninstall if the user hasn't added any entries in the meantime.
+$emptyMarker='# dsh-pirten:empty-sequence'
+if($original.Contains($emptyMarker) -and $clean -notmatch '(?m)^[ \t]*[^ \t#\r\n]'){
+ $clean=$clean.TrimEnd()+[Environment]::NewLine+'[]'+[Environment]::NewLine
+}
 if($clean -match 'mcp-pirten|serverName:\s*pirten\b'){throw 'Existing unmanaged Pirten entry'}
 # Remove only our own marker when updating/uninstalling. Preserve every other standard tool.
 $clean=[regex]::Replace($clean,'(?m)^            disabled: true # dsh-pirten:subagent\r?\n','')
@@ -38,6 +44,11 @@ if(!$Uninstall){
  })
  if($clean -match 'preset-pirten-review|plugin-pirten-native|plugin-pirten-workspaces'){throw 'Unmanaged preset already exists'}
  $patch=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'cordis.patch.yml'))
+ $emptySequence='(?m)^[ \t]*\[[ \t]*\][ \t]*\r?$'
+ if($clean -match $emptySequence -and [regex]::Replace($clean,$emptySequence,'') -notmatch '(?m)^[ \t]*[^ \t#\r\n]'){
+   $clean=[regex]::Replace($clean,$emptySequence,'')
+   $patch=$emptyMarker+[Environment]::NewLine+$patch
+ }
  if((Test-Path -LiteralPath $dest) -and !(Test-Path -LiteralPath "$dest/.managed")){throw 'Unmanaged plugin folder'}
  New-Item -ItemType Directory -Path $dest -Force | Out-Null
  New-Item -ItemType File -Path "$dest/.managed" -Force | Out-Null

@@ -153,9 +153,13 @@ def check(runner, expected, object_format='sha1'):
         return {'reason': 'RUNNER_ERROR', 'exit': None}
     code = None
     try:
+        child_env = {'PATH': os.environ['PATH'], 'HOME': '/tmp', 'TMPDIR': '/tmp'}
+        # Windows Node needs SystemRoot to initialize. Do not inherit the host environment.
+        if os.name == 'nt':
+            child_env['SystemRoot'] = os.environ['SystemRoot']
         result = subprocess.run(command, input=program.encode(), timeout=80,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                env={'PATH': os.environ['PATH'], 'HOME': '/tmp', 'TMPDIR': '/tmp'})
+                                env=child_env)
         code = result.returncode
         counts = json.loads(result.stdout)
         scope = {}

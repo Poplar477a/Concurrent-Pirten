@@ -1,35 +1,43 @@
-# 工作槽会话保留与紧急补发
+# 会话恢复
 
-DSH 和独立 Codex 分别维护最近 128 个不同的工作槽会话 ID。新记录置顶，重复登记刷新位置。索引不按时间删除。第 129 个不同的 ID 会挤出最旧记录。只有单一会话文件、元数据、ID 和工作目录一致才登记。失败槽也保留已核实的 ID。索引损坏或没有可靠的 ID 时，任务不能正常通过回收。
+**先确认原容器还在。** 会话 ID 用于查找记录，无法还原已删除的容器、原始对话或未传回的文件。
 
-- DSH 在收槽与紧急补发前写入 `~/.dsh/state/pirten/recent-sessions.json`。原生封存和工作区备份沿用 DSH 的回收规则。
-- Codex 在工作槽报告有效元数据后写入 `~/.pirten-codex/recent-sessions.json`，同一系统用户跨仓库汇总。索引包含会话 ID、时间、仓库摘要、批次、槽位及模式。不要将索引复制到公开仓库。
-- 实际 Codex Docker 工作槽从停止封存起保留 6 小时。补发收尾后重新计时。超过期限不能恢复，物理清理可能稍后完成。容器中包含原始对话、快照和工作文件。请限制 Docker 访问权限，预留磁盘空间。手动删除或全局清理 Docker 可能提前丢失现场。
-- local 模式清理临时目录，只保留 ID 和已传回的批次证据。smoke 不产生会话。旧批次没有写出的 ID 无法补建。仅凭 ID 不能恢复已删除的容器或未传回的文件。
+| 对象 | 保留规则 |
+| --- | --- |
+| Docker 工作槽 | 停止封存后 6 小时。原会话补发结束后重新计时 |
+| 会话索引 | DSH 和 Codex 各保留最近 128 个不同 ID，重复登记置顶。容器到期不清空索引 |
+| Codex 本机模式 | 收尾时清理临时目录，保留已登记的 ID 和已传回的批次证据 |
+| Linux 面板凭据 | 密钥环最长保留 6 小时，重启可能提前失效。与容器期限分开计算 |
 
-## Codex 操作
+封存容器内有源码和对话。限制 Docker 访问权限，预留磁盘空间，避免全局清理。索引文件位于 `~/.dsh/state/pirten/recent-sessions.json` 和 `~/.pirten-codex/recent-sessions.json`，请勿公开。
 
-从源码根目录执行，下列命令读取索引和核对过期容器，不会向模型发请求。普通实际 `run` 之前也会检查过期容器。关闭常驻面板时，可定期执行 `prune`。清理只针对完整 ID、镜像、归属和隔离配置核对通过的已停止容器，保留索引、交接和审计。
+## 选择恢复方式
+
+- **DSH**　参照 [DSH 原会话检查](dsh-guide.md#检查原会话)。`SESSION_EXPIRED` 表示已过期，`RETENTION_EVIDENCE` 表示无法核验封存时间。
+- **Codex 调度器中断**　先查 `status`。确认没有在途进程后才能执行 `recover`。该命令标记中断状态，不会重启模型或合并代码。
+- **Codex 工作槽受阻或会话过短**　可在期限内对合格的原槽补发一次。若上游明确拒绝了凭据内容，先查明原因，避免重复发送。
+
+## Codex 原会话补发
+
+在解压根目录执行。以下用 Linux 举例，Windows 将 `./codex/pirten` 换成 `.\codex\pirten.ps1`。
 
 ~~~sh
-python -B codex/plugins/pirten/scripts/pirten.py sessions
-python -B codex/plugins/pirten/scripts/pirten.py prune
+repo=/path/to/your/repo
+./codex/pirten sessions
+./codex/pirten --repo "$repo" status
+./codex/pirten --repo "$repo" handoff
 ~~~
 
-发生中断后先检查原仓库的 `status`，确认没有在途调度再执行必要的 `recover`。用 `--repo <原仓库> handoff` 读取最新未暂存批次，分别核对交接正文、补丁和调用记录，取得 `batch` 与 `receipt`。原账号、基线、工作树、镜像、会话、预算和工具配对均须匹配。使用环境凭据时请自行确认仍是原账号。若通过面板账号派发，补发时须继续指定原账号。
+核对最新未暂存的 Docker 批次，检查原账号、镜像、Git 基线、交接、补丁与调用记录。工作树必须干净。将回执中的 `batch` 和 `receipt` 分别赋给同名变量。
 
-下例面向原先使用环境凭据的第七槽。执行会发起真实模型请求，请先确认范围和额度。
+**下列命令会消耗模型额度。** 示例按原面板账号补发第七槽。原任务使用环境凭据时省略 `--account`，并确认凭据仍属于原账号。
 
 ~~~sh
-python -B codex/plugins/pirten/scripts/pirten.py --repo "$repo" --batch "$batch" --receipt "$receipt" emergency task7
+./codex/pirten --repo "$repo" --account --batch "$batch" --receipt "$receipt" emergency task7
 ~~~
 
-每个原封存只允许补发一次，范围限受阻或短会话，沿用原槽任务书和会话，调用数累计。补发结果形成新的单槽审阅批次，`task1` 通过 `parent.slot` 关联原槽。原批次证据不变，其他槽的补丁不会自动合并。失败时不会自动切换为新会话。DSH 的使用方法见主 README 的封存会话紧急修复段落。
+补发沿用原任务和会话并累计调用量。新批次 `task1` 的 `parent.slot` 指向原槽。重新读取新批次的 `handoff`，逐份审阅补丁。其他槽的改动不会自动合并。
 
-## 双端使用相同策略
+## 到期清理
 
-现行开发版以 `plugin/session-policy.json` 为封存时长和索引条数的来源。DSH 与 Codex 面板直接读取，独立 Codex 脚本使用随安装包分发的副本。`python -B tools/sync_budget.py` 会检查副本一致性，源码改动后追加 `--write` 可同步。当前策略为封存后 6 小时和最近 128 个不同 ID。索引按条数保留，不随容器的到期释放而清空。
-
-DSH 的检查与补发入口在启动容器前核对期限，补发预留时持锁再次检查。保留期已过返回 `SESSION_EXPIRED`，封存时间无法核验返回 `RETENTION_EVIDENCE`。运行中或已有未结束修复记录的同一槽位不能重复检查或补发。原地修复终止后按其结束时间重新计算 6 小时。旧版没有 `sealedAt` 的记录使用终态文件的修改时间。
-
-两端 Web 展示会话 ID 是否已登记、封存到期时间和核验状态。DSH 的 Web 修复清单、检查、启动及收尾响应均省略会话 ID。需要原始 ID 时使用本机受限文件或明确的 CLI 查询。索引和封存记录保留在各端自己的状态目录中。
+网页、交互菜单和 `panel watch` 在启动时及运行期间每分钟检查封存。没有常驻面板时可执行 `./codex/pirten prune`。该命令会释放到期且归属核验通过的已停止容器，保留会话索引、交接和审计记录。

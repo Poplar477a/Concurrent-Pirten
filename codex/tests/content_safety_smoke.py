@@ -47,8 +47,9 @@ class Stub(BaseHTTPRequestHandler):
             state.append(dict(stage=stage,sensitiveForwarded=sensitive,notice=notice,
                               cleanForwarded=b'OFFLINE_SAFE_RESULT' in body))
         if stage<2:
-            command='printf OFFLINE_SAFE_RESULT' if stage==0 else (
-                'python3 -c "import base64; print(base64.b64decode(\''+
+            python='python' if os.name=='nt' else 'python3'
+            command='echo OFFLINE_SAFE_RESULT' if stage==0 else (
+                python+' -c "import base64; print(base64.b64decode(\''+
                 base64.b64encode(sample).decode()+'\').decode())"')
             item=dict(type='function_call',id='fc_'+str(stage),
                       call_id='call_clean' if stage==0 else 'call_sensitive',

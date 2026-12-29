@@ -20,13 +20,13 @@ class Network(unittest.TestCase):
         for provider, host in (('free', 'free.pirten.com'), ('ws', 'api.pirten.com')):
             row = dict(checked=True, host=host, dns=True, tcp=True, tls=True, ok=True, code='READY')
             result = subprocess.CompletedProcess([], 0, json.dumps(row).encode(), b'')
-            with patch.dict(os.environ, {'PIRTEN_API_KEY': 'private_test_marker'}), patch.object(network.subprocess, 'run', return_value=result) as run:
+            with patch.object(os, 'environ', {**os.environ, 'PIRTEN_API_KEY': 'placeholder'}), patch.object(network.subprocess, 'run', return_value=result) as run:
                 observed = network.diagnose(provider)
             self.assertTrue(observed['ok'])
             self.assertFalse(observed['modelRequest'])
             self.assertFalse(observed['authenticated'])
             self.assertNotIn('PIRTEN_API_KEY', run.call_args.kwargs['env'])
-            self.assertNotIn('private_test_marker', str(run.call_args))
+            self.assertNotIn('placeholder', str(run.call_args))
             self.assertEqual(run.call_args.args[0][-1], host)
 
     def test_docker_network_matches_workers_and_timeout_cleans_own_name(self):

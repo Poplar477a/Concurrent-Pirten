@@ -434,6 +434,16 @@ class Test(unittest.TestCase):
         self.assertEqual(task['handoffFindings'],[dict(rule='credential_assignment',line=1)])
         self.assertEqual(next(p.HOME.glob('*/run-*/task1.md')).read_text(),'')
 
+    def test_snapshot_preserves_git_bytes_with_windows_autocrlf(self):
+        import tarfile
+        p.git(self.repo,'config','core.autocrlf','true')
+        tree=p.head(self.repo)
+        archive=self.repo.parent/'verify.tar'
+        p.snapshot(self.repo,tree,archive)
+        with tarfile.open(archive) as files:
+            self.assertEqual(files.extractfile('validation.py').read(),
+                             p.git(self.repo,'show',tree+':validation.py'))
+        self.assertEqual(p.git(self.repo,'config','core.autocrlf').strip(),b'true')
     def test_source_scan_rejects_sensitive_snapshot_and_accepts_redacted_one(self):
         f=self.repo/'validation.py'
         f.write_bytes(b'api_key = "'+b'x'*20+b'"\n')
@@ -563,7 +573,6 @@ class Test(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'BAD_PROFILE'):self.call('doctor')
         self.worker.assert_not_called()
 
-@unittest.skipUnless(sys.platform=='linux','Linux user keyring')
 class WebAccount(unittest.TestCase):
     def setUp(self):
         tmp=self.enterContext(tempfile.TemporaryDirectory())
@@ -573,10 +582,11 @@ class WebAccount(unittest.TestCase):
         self.account='p'+'1'*32
         self.cmd=self.enterContext(patch.object(p,'command',return_value=b'123\n'))
         self.cfg={'mode':'docker','limit':2}
-        self.enterContext(patch.dict(os.environ,PIRTEN_API_KEY='unrelated_env_value',PIRTEN_ACTOR='unrelated_actor'))
+        self.enterContext(patch.object(os,'environ',dict(os.environ,PIRTEN_API_KEY='placeholder',PIRTEN_ACTOR='placeholder')))
     def select(self,provider,limit=1):
         p.write(self.path,dict(account=self.account,accounts=[dict(id=self.account,provider=provider,limit=limit,confirmed=limit)]))
         return p.web_profile(self.cfg)
+    @unittest.skipUnless(sys.platform=='linux','Linux user keyring')
     def test_selection_and_expiry(self):
         with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_NOT_SELECTED'):p.web_profile(self.cfg)
         with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_INVALID'):self.select('other')
@@ -608,6 +618,7 @@ class WebAccount(unittest.TestCase):
             present.return_value=False
             with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_EXPIRED'):self.select('ws',8)
             self.cmd.assert_not_called()
+    @unittest.skipUnless(sys.platform=='linux','Linux user keyring')
     def test_web_admission_rechecks_settings_before_publishing(self):
         cfg=self.select('ws',8)
         lock=self.path.with_name('limits.lock')
@@ -626,6 +637,7 @@ class WebAccount(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_CHANGED'):
             with p.web_admission(cfg):self.fail('stale account')
         self.assertFalse(lock.exists())
+    @unittest.skipUnless(sys.platform=='linux','Linux user keyring')
     def test_isolated_worker_providers(self):
         for provider,url in [('free','https://free.pirten.com/v1'),('ws','https://api.pirten.com')]:
             cfg=tomllib.loads(p.worker_config(provider).decode())

@@ -33,6 +33,11 @@ def main():
     parser.add_argument('--release',type=release_version,default='1.0.0-rc2')
     parser.add_argument('--image',help='Optional complete trusted local Docker image ID for offline smoke')
     parser.add_argument('--report',type=Path)
+    group=parser.add_mutually_exclusive_group()
+    group.add_argument('--windows-only',action='store_true',
+                       help='Check the two Windows packages using the full checksum file.')
+    group.add_argument('--linux-only',action='store_true',
+                       help='Check the two Linux packages using the full checksum file.')
     args=parser.parse_args()
     archives=args.archives.resolve()
     expected={f'Pirten-{edition}-{args.release}.zip':edition for edition in EDITIONS}
@@ -42,6 +47,7 @@ def main():
         require(name not in sums,'DUPLICATE_CHECKSUM')
         sums[name]=digest
     require(set(sums)==set(expected),'CHECKSUM_SCOPE')
+    selected=(DSH,WINDOWS) if args.windows_only else (LINUX,TERMINAL) if args.linux_only else EDITIONS
     rows=[]
     pwsh=shutil.which('pwsh')
     with tempfile.TemporaryDirectory(prefix='pirten-release-check-') as directory:
@@ -49,6 +55,7 @@ def main():
         envs={}
         folders={}
         for filename,edition in expected.items():
+            if edition not in selected:continue
             archive=archives/filename
             actual=hashlib.sha256(archive.read_bytes()).hexdigest()
             require(actual==sums[filename],'CHECKSUM_MISMATCH '+edition)
@@ -175,7 +182,17 @@ def main():
             require((profile/'cordis.patch.yml').read_text()==config,'DSH_INSTALL_NOT_IDEMPOTENT')
             run(edition,*command,'-Uninstall')
             require((profile/'cordis.patch.yml').read_text().strip()==original.strip(),'DSH_UNINSTALL')
-            return 'install/update/uninstall in disposable profile, Linux PowerShell compatibility'
+            # DSH also ships a fresh profile containing an empty YAML sequence.
+            empty='# Disposable empty profile\n[]\n'
+            (profile/'cordis.patch.yml').write_text(empty)
+            run(edition,*command)
+            clean=(profile/'cordis.patch.yml').read_text()
+            require('[]' not in clean.splitlines() and clean.count('id: preset-pirten-review')==1,'DSH_EMPTY_PROFILE')
+            run(edition,*command)
+            require((profile/'cordis.patch.yml').read_text()==clean,'DSH_EMPTY_UPDATE')
+            run(edition,*command,'-Uninstall')
+            require((profile/'cordis.patch.yml').read_text().strip()==empty.strip(),'DSH_EMPTY_UNINSTALL')
+            return 'install/update/uninstall with existing and empty disposable profiles on '+platform.system()
 
         def web(edition):
             target=('dashboard','createDashboard') if edition==DSH else ('codex-web','createCodexWeb')
@@ -215,7 +232,7 @@ try{
 """ % target
             return json.loads(run(edition,'node','--input-type=module','-e',script))
 
-        for edition in EDITIONS:
+        for edition in selected:
             check(edition,'syntax',lambda e=edition:syntax(e))
             if edition==DSH:
                 check(edition,'install-compatible',install_dsh)
@@ -229,9 +246,10 @@ try{
                     sys.executable,'-B',str(ROOT/'codex/tests/smoke.py'),'docker',str(s),
                     '--image',args.image,timeout=150))
         for edition in (DSH,WINDOWS):
+            if edition not in selected:continue
             rows.append(dict(edition=edition,check='native-windows',status='not-verified',
-                             detail='Windows host, DPAPI and Docker Desktop require target-system verification'))
-    result=dict(release=args.release,platform=platform.system(),architecture=platform.machine(),
+                             detail='Native host and DPAPI checks run separately on Windows'))
+    result=dict(release=args.release,platform=platform.system(),architecture=platform.machine(),editions=list(selected),
                 providerRequests=0,ok=not any(row['status']=='failed' for row in rows),checks=rows,
                 scope='portable runtime checks, native Windows coverage reported separately')
     if args.report:args.report.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
