@@ -31,9 +31,13 @@ export async function syncPublic(urls,target=vault){
  const cid=await create('pirten-'+owner,owner,'bridge')
  try{
    const script=readFileSync(new URL('./public_source.py',import.meta.url),'utf8')
+   const maxBuffer=1e6+urls.length*2048
    let meta
    try{
-     const result=await promisify(execFile)('docker.exe',['exec','-w','/tmp',cid,'python3','-I','-B','-c',script,...urls],{windowsHide:true,timeout:1080000,maxBuffer:1e6})
+     const task=promisify(execFile)('docker.exe',['exec','-i','-w','/tmp',cid,'python3','-I','-B','-c',script],{windowsHide:true,timeout:1080000,maxBuffer})
+     task.child.stdin?.on('error',()=>{}) // Process exit and the receipt are checked below.
+     task.child.stdin?.end(JSON.stringify(urls))
+     const result=await task
      meta=JSON.parse(result.stdout)
    }catch(e){
      const code=String(e.stderr||'').trim().match(/^SOURCE_[A-Z_0-9]+$/)?.[0]||(e.killed?'SOURCE_PROCESS_TIMEOUT':'SOURCE_FETCH_FAILED')
@@ -48,7 +52,7 @@ export async function syncPublic(urls,target=vault){
    await docker('exec',v,'mv','-T','-n',stage,dest)
    if(await docker('exec',v,'git','-C',dest,'rev-parse','HEAD')!==head||
       await docker('exec',v,'git','-C',dest,'status','--porcelain')||
-      JSON.stringify(JSON.parse(await docker('exec',v,'git','-C',dest,'show','HEAD:PIRTEN-SOURCES.json')))!==JSON.stringify(repositories))
+      JSON.stringify(JSON.parse((await promisify(execFile)('docker.exe',['exec',v,'git','-C',dest,'show','HEAD:PIRTEN-SOURCES.json'],{windowsHide:true,timeout:120000,maxBuffer})).stdout))!==JSON.stringify(repositories))
      throw Error('Source manifest mismatch')
    await docker('exec',v,'python3','-I','-c','import shutil,sys;shutil.rmtree(sys.argv[1]) if __import__("os").path.isdir(sys.argv[1]) else None',stage)
    return {project,upstream:head,head,repositories}

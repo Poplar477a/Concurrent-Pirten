@@ -138,7 +138,10 @@ class Test(unittest.TestCase):
         self.plan={'parallel':32,'tasks':[dict(task='实现独立模块并分别验证边界输入',
             files=[f'part{i}.py'],acceptance='执行模块单元测试并记录边界输入结果') for i in range(32)]}
         def independent(data,cfg,smoke,progress):
-            with tarfile.open(fileobj=io.BytesIO(data)) as obj:
+            stream=io.BytesIO()
+            data(stream)
+            stream.seek(0)
+            with tarfile.open(fileobj=stream) as obj:
                 item=json.load(obj.extractfile('task.json'))
             name=item['files'][0]
             progress(self.result['budget'])

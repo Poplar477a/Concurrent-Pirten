@@ -1,5 +1,5 @@
 """One isolated slot. Receives only approved tracked files and a task, never a host mount."""
-import base64, hashlib, io, json, os, re, shutil, subprocess as sp, sys, tarfile, tempfile, time
+import base64, hashlib, json, os, re, shutil, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
 def check(ok, code):
@@ -7,7 +7,7 @@ def check(ok, code):
         raise ValueError(code)
 
 def extract(data, root):
-    with tarfile.open(fileobj=io.BytesIO(data),mode="r:") as tar:
+    with tarfile.open(fileobj=data,mode="r|") as tar:
         for item in tar:
             name=item.name
             dest=root/name
@@ -144,7 +144,7 @@ if __name__=="__main__":
         temp=tempfile.TemporaryDirectory(prefix="pirten-job-")
         root=Path(temp.name).resolve()
         try:
-            extract(sys.stdin.buffer.read(),root)
+            extract(sys.stdin.buffer,root)
             result=process(root)
         finally:
             os.chdir(root.parent)

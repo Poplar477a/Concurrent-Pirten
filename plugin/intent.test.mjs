@@ -6,8 +6,15 @@ import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
 import {contextOf,workspaceGuard,protectAgent,runTool,recoverContext} from './native.mjs'
 import {sourceOptions,publicSources} from './intent.mjs'
+
 import {processSource,readSync,showSync,sourceActivity} from './source-job.mjs'
 import {routeSource,authorize,nextAction} from './coordinator.mjs'
+
+test('public sources accept long lists without ignoring a trailing invalid remote',()=>{
+ const urls=Array.from({length:1000},(_,i)=>'https://github.com/example/repository-'+i)
+ assert.deepEqual(publicSources(urls.join(' ')),urls)
+ assert.deepEqual(publicSources(urls.join(' ')+' https://example.invalid/no/repo'),[])
+})
 
 const text='拉取MAA源码并配置构建工具，准备研究当前MAA最小代码改动实现Intel NPU加速的支持路径'
 const hash=s=>createHash('sha256').update(s).digest('hex')

@@ -1,6 +1,6 @@
 """Pirten Codex native skill adapter. No daemon, MCP dependency or host volume."""
 import argparse, base64, concurrent.futures as futures, hashlib, io, json
-import os, re, shutil, subprocess as sp, sys, tarfile, threading, time, uuid
+import mmap, tempfile, os, re, shutil, subprocess as sp, sys, tarfile, threading, time, uuid
 from pathlib import Path
 
 HERE=Path(__file__).resolve().parent
@@ -68,10 +68,13 @@ def schedule(plan,limit):
 def validate(plan,limit):
     return schedule(plan,limit)["parallel"]
 
-def snapshot(repo,base):
+def snapshot(repo,base,output=None):
+    if output is None:
+        with tempfile.TemporaryDirectory(prefix="pirten-check-") as tmp:
+            snapshot(repo,base,Path(tmp)/"source.tar")
+            return True
     meta=git(repo,"ls-tree","-rlz",base)
     paths=set()
-    total=0
     for row in meta.split(b"\0")[:-1]:
         entry,raw=row.split(b"\t",1)
         mode,kind,oid,size=entry.split()
@@ -82,21 +85,19 @@ def snapshot(repo,base):
             for x in name.split("/")) and not re.fullmatch(r"HANDOFF-task\d+\.md",name,re.I),"PROTECTED_SOURCE")
         check(name.casefold() not in paths and "\\" not in name and ":" not in name,"SOURCE_COLLISION")
         paths.add(name.casefold())
-        total+=int(size)
-        check(total<=128*1024*1024,"SNAPSHOT_LIMIT")
-    data=git(repo,"archive","--format=tar",base)
-    with tarfile.open(fileobj=io.BytesIO(data),mode="r:") as tar:
+    git(repo,"archive","--format=tar","--output="+str(output),base)
+    # Scan each full member in a read-only mapping, including matches across chunk boundaries.
+    with tarfile.open(output,mode="r:") as tar, mmap.mmap(tar.fileobj.fileno(),0,access=mmap.ACCESS_READ) as view:
         seen=set()
         for f in tar:
             if f.isdir():continue
             check(f.isfile() and f.name.casefold() in paths,"ARCHIVE_INVALID")
             seen.add(f.name.casefold())
-            check(not SECRET.search(tar.extractfile(f).read()),"SENSITIVE_SOURCE")
+            check(not SECRET.search(view,f.offset_data,f.offset_data+f.size),"SENSITIVE_SOURCE")
         check(seen==paths,"EXPORT_MISMATCH")
-    return data
+    return output
 
-def payload(data,job,slot,mode,smoke):
-    out=io.BytesIO()
+def payload(data,job,slot,mode,smoke,out):
     def add(name,b,mode=0o644):
         member=tarfile.TarInfo(name)
         member.mode=mode
@@ -105,10 +106,14 @@ def payload(data,job,slot,mode,smoke):
     prompt=("当前为独立执行槽 "+slot+"。只处理本任务，禁止再次派发或取源。先阅读 AGENTS 规则和 session-handoff 技能。"
         "交接文件为 HANDOFF-"+slot+".md，必须按技能填写五个 ## 数字. 标题及正文。工作结束后检查 git diff，禁止提交交接文件。"
         "\n目标 "+job["task"]+"\n独占文件 "+json.dumps(job["files"],ensure_ascii=False)+"\n验收 "+job["acceptance"])
-    with tarfile.open(fileobj=out,mode="w") as target:
-        with tarfile.open(fileobj=io.BytesIO(data),mode="r:") as source:
+    with tarfile.open(fileobj=out,mode="w|") as target:
+        with tarfile.open(data,mode="r:") as source:
             for f in source:
-                if f.isfile():add("repo/"+f.name,source.extractfile(f).read(),f.mode&0o755)
+                if f.isfile():
+                    member=tarfile.TarInfo("repo/"+f.name)
+                    member.size=f.size
+                    member.mode=f.mode&0o755
+                    target.addfile(member,source.extractfile(f))
         add("task.json",json.dumps(dict(slot=slot,prompt=prompt,files=job["files"],smoke=smoke,
                 sandbox="danger-full-access" if mode=="docker" else "workspace-write")).encode())
         for name in ["budget.py","check_calls.py"]:add(name,(HERE/name).read_bytes())
@@ -118,7 +123,6 @@ def payload(data,job,slot,mode,smoke):
             interpreter="python3" if mode=="docker" or os.name!="nt" else "python"
             text=text.replace("python3 /opt/pirten-runtime/check_calls.py",interpreter+" ../check_calls.py")
             add("home/"+dest,text.encode())
-    return out.getvalue()
 
 def environment(smoke):
     keep="PATH SYSTEMROOT WINDIR PATHEXT COMSPEC USERPROFILE LOCALAPPDATA APPDATA HOME TEMP TMP LANG LC_ALL DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG".split()
@@ -147,11 +151,12 @@ def safe_meter(row):
 
 def execute(data,cfg,smoke,progress=None):
     env=environment(smoke)
+    prefix=b""
     if cfg["mode"]=="docker":
         local_engine()
         args=["docker","run","--rm","--pull=never","-i","--cap-drop=ALL","--security-opt=no-new-privileges",
             "--network","none" if smoke else "bridge","--pids-limit=512","--init","--entrypoint=python3"]
-        data=env.pop("PIRTEN_API_KEY","").encode()+b"\n"+data
+        prefix=env.pop("PIRTEN_API_KEY","").encode()+b"\n"
         args += [cfg["image"],"-I","-B","-c",(HERE/"worker.py").read_text(encoding="utf8")]
     else:
         args=[sys.executable,"-I","-B",str(HERE/"worker.py")]
@@ -160,7 +165,9 @@ def execute(data,cfg,smoke,progress=None):
         timer=threading.Timer(2300,proc.kill)
         timer.start()
         try:
-            with proc.stdin as stream:stream.write(data)
+            with proc.stdin as stream:
+                stream.write(prefix)
+                data(stream)
             result=None
             for line in proc.stdout:
                 obj=json.loads(line)
@@ -258,6 +265,11 @@ def record_stream(batch,slot,reason,now):
           events=events,threshold=threshold,windowSeconds=window))
 
 def run(repo,state,cfg,plan,smoke,parent=None):
+    # Independent readers share one immutable archive for the lifetime of this batch.
+    with tempfile.TemporaryDirectory(prefix="pirten-snapshot-") as tmp:
+        return run_snapshot(repo,state,cfg,plan,smoke,parent,Path(tmp)/"source.tar")
+
+def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
     layout=schedule(plan,cfg["limit"])
     n=layout["parallel"]
     ids=layout["waves"][0]
@@ -269,8 +281,7 @@ def run(repo,state,cfg,plan,smoke,parent=None):
     clean(repo)
     base=head(repo)
     if parent and parent.get("continuation"):check(parent["head"]==base,"BASE_CHANGED")
-    data=snapshot(repo,base)
-    check(len(data)*n<=768*1024*1024,"REDUCE_PARALLEL")
+    data=snapshot(repo,base,archive)
     if not smoke:
         check(not stream_state()["paused"],"TRANSPORT_HOLD")
         environment(False)
@@ -303,7 +314,7 @@ def run(repo,state,cfg,plan,smoke,parent=None):
             return
         update(i,state="running")
         try:
-            package=payload(data,job,slot,cfg["mode"],smoke)
+            def package(stream):payload(data,job,slot,cfg["mode"],smoke,stream)
             if stop.is_set():
                 update(i,state="held")
                 return
@@ -460,7 +471,13 @@ def main():
     if args.action=="source":
         from public_source import build
         check(args.value and "--repo" in sys.argv,"SOURCE_TARGET")
-        return build(args.repo.absolute(),[args.value,*args.extra])
+        if args.value=="-":
+            check(not args.extra,"UNEXPECTED_ARGUMENT")
+            urls=json.load(sys.stdin)
+            check(isinstance(urls,list) and all(isinstance(u,str) for u in urls),"SOURCE_URL")
+        else:
+            urls=[args.value,*args.extra]
+        return build(args.repo.absolute(),urls)
     check(not args.extra,"UNEXPECTED_ARGUMENT")
     HOME.mkdir(mode=0o700,parents=True,exist_ok=True)
     if args.action=="credential":

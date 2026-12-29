@@ -41,7 +41,7 @@ for item in git('ls-tree','-rz',sha).split(b'\0'):
         path in [b'LICENSE',b'CMakeLists.txt',b'CMakePresets.json',b'.gitignore',b'.gitmodules']):
         files.append(path)
         blobs[path]=meta.split()[2]
-if not 50<len(files)<12000:sys.exit(5)
+if len(files)<=50:sys.exit(5)
 def raw_checkout():
     # Disable worktree-only EOL/encoding transformations. Verify the exact Git tree bytes.
     Path('.git/info/attributes').write_text('* -text -eol -ident -filter -working-tree-encoding\n')

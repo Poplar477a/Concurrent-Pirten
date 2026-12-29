@@ -1,5 +1,5 @@
 """No network or model. Build Git snapshots from local bare fixtures."""
-import sys, unittest, tempfile, json
+import sys, unittest, tempfile, json, io
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'plugins/pirten/scripts'))
@@ -20,6 +20,23 @@ class Source(unittest.TestCase):
         s.git(path,'add','-f','.')
         s.git(path,'-c','user.name=Example','-c','user.email=local@example.invalid','commit','-qm','fixture')
         (path/'.git'/'FETCH_HEAD').write_bytes(s.git(path,'rev-parse','HEAD'))
+    def test_long_cli_list(self):
+        urls=['https://github.com/example/repository-'+str(i) for i in range(1000)]
+        args=['pirten.py','--repo',str(self.target),'source','-']
+        with patch.object(sys,'argv',args), patch.object(sys,'stdin',io.StringIO(json.dumps(urls))), patch.object(s,'build') as build:
+            pirten.main()
+            build.assert_called_once_with(self.target.absolute(),urls)
+
+    def test_many_repositories(self):
+        urls=['https://github.com/example/project'+str(i) for i in range(9)]
+        with self.assertRaisesRegex(ValueError,'SOURCE_COUNT'):
+            s.build(self.target,[])
+        with patch.object(s,'fetch',self.fixture):
+            rows=s.build(self.target,urls)['repositories']
+        self.assertEqual([r['url'] for r in rows],urls)
+        for r in rows:
+            self.assertEqual((self.target/r['path']/'code.py').read_text(),r['url'])
+
     def test_multi(self):
         with patch.object(s,'fetch',self.fixture):
             result=s.build(self.target,self.urls)

@@ -4,7 +4,7 @@ export function publicSources(text){
  const found=text.match(/https?:\/\/[^\s\u0080-\uffff<>()\[\],;"'\x60]+/gi)||[]
  if(!found.length)return []
  const urls=[...new Set(found.map(s=>s.replace(/[)\]>,;]+$/g,'')))]
- if(urls.length>8||urls.some(url=>!/^https:\/\/(?:github\.com|gitlab\.com|gitee\.com)\/[\w][\w.-]{0,99}\/[\w][\w.-]{0,99}\/?(?:#[\w][\w./-]{0,119})?$/.test(url)||url.includes('..')))return []
+ if(urls.some(url=>!/^https:\/\/(?:github\.com|gitlab\.com|gitee\.com)\/[\w][\w.-]{0,99}\/[\w][\w.-]{0,99}\/?(?:#[\w][\w./-]{0,119})?$/.test(url)||url.includes('..')))return []
  return urls
 }
 // Select only URLs supplied by the user or an existing binding.

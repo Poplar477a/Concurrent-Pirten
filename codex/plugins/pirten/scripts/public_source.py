@@ -3,7 +3,6 @@ import json, os, re, subprocess as sp, sys, tempfile
 from pathlib import Path
 
 URL = re.compile(r'https://(github\.com|gitlab\.com|gitee\.com)/([A-Za-z0-9_][\w.-]{0,99})/([A-Za-z0-9_][\w.-]{0,99}?)(?:\.git)?/?(?:#([A-Za-z0-9_][\w./-]{0,119}))?', re.ASCII)
-LIMIT = 128 * 1024 * 1024
 
 def require(ok, code):
     if not ok:
@@ -18,7 +17,7 @@ def parse(url):
                 for s in [owner, name, *ref.split('/')]) and '..' not in ref, 'SOURCE_REF')
     return f'https://{host}/{owner}/{name}', ref
 
-def git(path, *args, data=None):
+def git_command(path, *args):
     keep = ('PATH','SYSTEMROOT','WINDIR','PATHEXT','TEMP','TMP','LANG','LC_ALL')
     env = {k:os.environ[k] for k in keep if k in os.environ}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0',
@@ -27,6 +26,10 @@ def git(path, *args, data=None):
     cmd = ['git','-c','credential.helper=','-c','http.followRedirects=false',
            '-c','core.hooksPath='+os.devnull,'-c','core.autocrlf=false',
            '-c','protocol.version=2','-C',str(path),*args]
+    return cmd, env
+
+def git(path, *args, data=None):
+    cmd, env = git_command(path, *args)
     try:
         p = sp.run(cmd,input=data or b'',capture_output=True,env=env,timeout=480)
     except sp.TimeoutExpired:
@@ -49,12 +52,39 @@ def excluded(path):
                      '.gitattributes','pirten-sources.json','agents.md','agents.override.md','id_rsa','id_ed25519'} or x.startswith(('.env','handoff-task'))
                or x.endswith(('.key','.pfx','.pem','.p12','.dpapi')) for x in path.lower().split('/'))
 
+def materialize(bare, root, files):
+    # A file-backed request list avoids a pipe deadlock with git's batch output.
+    cmd, env = git_command(bare, 'cat-file', '--batch')
+    with tempfile.TemporaryFile() as requests:
+        requests.writelines(oid+b'\n' for _,oid,_,_ in files)
+        requests.seek(0)
+        with sp.Popen(cmd, stdin=requests, stdout=sp.PIPE, stderr=sp.DEVNULL, env=env) as p:
+            try:
+                for name,oid,length,mode in files:
+                    header = oid+b' blob '+str(length).encode()+b'\n'
+                    require(p.stdout.readline()==header,'SOURCE_BLOB')
+                    path = root/name
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    with path.open('xb') as f:
+                        while length:
+                            block = p.stdout.read(min(length,1024*1024))
+                            require(block,'SOURCE_BLOB')
+                            f.write(block)
+                            length -= len(block)
+                    require(p.stdout.read(1)==b'\n','SOURCE_BLOB')
+                    if mode==b'100755':
+                        path.chmod(0o755)
+                require(not p.stdout.read(1) and p.wait()==0,'SOURCE_BLOB')
+            finally:
+                if p.poll() is None:
+                    p.kill()
+
 def build(dest, urls):
-    require(1 <= len(urls) <= 8,'SOURCE_COUNT')
+    require(isinstance(urls,list) and urls,'SOURCE_COUNT')
     specs = [parse(u) for u in urls]
     require(len(set(specs)) == len(specs),'SOURCE_DUPLICATE')
     require(dest.name not in ('','.','..') and not dest.exists() and not dest.is_symlink() and dest.parent.is_dir(),'SOURCE_TARGET')
-    records, size, count = [], 0, 0
+    records = []
     with tempfile.TemporaryDirectory(dir=dest.parent,prefix='pirten-src-') as d:
         tmp = Path(d)
         out = tmp/'snapshot'
@@ -81,25 +111,9 @@ def build(dest, urls):
                     for part in name.split('/')),'SOURCE_PATH')
                 require(name.casefold() not in seen,'SOURCE_COLLISION')
                 seen.add(name.casefold())
-                size += int(length)
-                count += 1
-                require(size <= LIMIT and count <= 40000,'SOURCE_LIMIT')
                 files.append((name,oid,int(length),mode))
             require(files,'SOURCE_EMPTY')
-            blobs = git(bare,'cat-file','--batch',data=b''.join(f[1]+b'\n' for f in files))
-            pos = 0
-            for name,oid,length,mode in files:
-                header = oid+b' blob '+str(length).encode()+b'\n'
-                require(blobs.startswith(header,pos),'SOURCE_BLOB')
-                pos += len(header)
-                path = out/folder/name
-                path.parent.mkdir(parents=True,exist_ok=True)
-                with path.open('xb') as f:
-                    f.write(blobs[pos:pos+length])
-                if mode==b'100755':
-                    path.chmod(0o755)
-                pos += length+1
-            require(pos==len(blobs),'SOURCE_BLOB')
+            materialize(bare, out/folder, files)
             records.append(dict(url=url,ref=ref,commit=commit,path=folder,files=len(files),excluded=skipped))
         (out/'PIRTEN-SOURCES.json').write_bytes((json.dumps(records,indent=2)+'\n').encode())
         git(out,'init','-q','-b','main')
@@ -113,7 +127,7 @@ def build(dest, urls):
 
 if __name__=='__main__':
     try:
-        print(json.dumps(build(Path('/tmp/source'),sys.argv[1:])))
+        print(json.dumps(build(Path('/tmp/source'),sys.argv[1:] or json.load(sys.stdin))))
     except Exception as e:
         print(str(e) if re.fullmatch('SOURCE_[A-Z_0-9]+',str(e)) else 'SOURCE_FAILED',file=sys.stderr)
         sys.exit(1)

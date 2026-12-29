@@ -19,7 +19,7 @@ for name in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR'):
 case=unittest.TestCase()
 batch,second='1'*64,'2'*64
 project='zone-'+'a'*28
-fixture=tempfile.TemporaryDirectory(prefix='.combine-test-',dir=Path.cwd())
+fixture=tempfile.TemporaryDirectory(prefix='cp-git-')
 root=Path(fixture.name).resolve()
 def commit(path):
     git(path,'add','--all')
