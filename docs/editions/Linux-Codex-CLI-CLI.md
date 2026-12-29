@@ -1,4 +1,4 @@
-# Pirten · Linux 版 Codex CLI
+# Pirten 0.1.0 · Linux 版 Codex CLI
 
 **Codex 插件 1.3.1** · 纯终端版，适合没有浏览器的主机。包内不含网页和 HTTP 服务。
 

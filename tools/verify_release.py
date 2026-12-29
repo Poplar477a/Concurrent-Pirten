@@ -30,7 +30,7 @@ def require(ok,reason):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archives',type=Path)
-    parser.add_argument('--release',type=release_version,default='1.0.0-rc2')
+    parser.add_argument('--release',type=release_version,default='0.1.0')
     parser.add_argument('--image',help='Optional complete trusted local Docker image ID for offline smoke')
     parser.add_argument('--report',type=Path)
     group=parser.add_mutually_exclusive_group()

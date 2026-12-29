@@ -1,4 +1,4 @@
-# Pirten · Windows 版 DeepSeek Harness
+# Pirten 0.1.0 · Windows 版 DeepSeek Harness
 
 **DSH 2.9.7** · 原生插件与网页面板，包含离线 Zod 依赖。
 
