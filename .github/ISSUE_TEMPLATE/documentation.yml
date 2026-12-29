@@ -1,0 +1,24 @@
+name: 文档纠错
+description: 报告错误命令、失效链接、遗漏步骤或说明与实际行为不符
+title: "[Docs] "
+body:
+  - type: input
+    id: location
+    attributes:
+      label: 哪一页、哪一节？
+      description: 填写页面链接或仓库相对路径。包内说明请附安装包名称。
+      placeholder: "例如 docs/editions.md 的「安装或升级」"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 哪里有误或不清楚？
+      description: 可摘录一句原文并说明实际情况。请隐去凭据、账号和私有路径。
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 建议如何修改？
+      description: 如已验证某条命令或步骤，可附上适用平台和版本。

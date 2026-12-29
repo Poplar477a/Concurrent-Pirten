@@ -1,1 +1,8 @@
 blank_issues_enabled: true
+contact_links:
+  - name: 安装、升级与卸载指南
+    url: https://github.com/Poplar477a/Concurrent-Pirten/blob/main/docs/editions.md
+    about: 选择安装包，核对 SHA-256，查看 DSH 和 Codex 的升级及卸载命令。
+  - name: 常见问题与排查方法
+    url: https://github.com/Poplar477a/Concurrent-Pirten/blob/main/docs/troubleshooting.md
+    about: 排查预设未加载、旧插件缓存、并发受限、交接和恢复问题。

@@ -1,0 +1,57 @@
+name: 安装、升级与卸载
+description: 反馈下载校验、安装失败、预设缺失、版本未更新或卸载残留
+title: "[Install] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        可先对照[安装与卸载指南](https://github.com/Poplar477a/Concurrent-Pirten/blob/main/docs/editions.md)。
+        请保留旧目录和配置，无需为了复现而清空数据。请勿上传账号脚本、凭据、完整配置或工作区归档。
+  - type: dropdown
+    id: edition
+    attributes:
+      label: 使用的安装包
+      options:
+        - Windows · DeepSeek Harness
+        - Windows · Codex CLI-Web
+        - Linux · Codex CLI-Web
+        - Linux · Codex CLI-CLI
+        - 源码安装或其他环境
+        - 暂时无法确定
+    validations:
+      required: true
+  - type: dropdown
+    id: operation
+    attributes:
+      label: 哪一步遇到问题？
+      options:
+        - 下载、校验或解压
+        - 首次安装
+        - 原目录升级
+        - 换目录升级
+        - 安装后加载插件或预设
+        - 卸载或重装
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 发行版本或源码提交
+      description: 升级时请写出前后版本。可直接填写 ZIP 文件名。
+      placeholder: "例如 0.1.0 → 0.1.1"
+  - type: textarea
+    id: steps
+    attributes:
+      label: 执行了哪些操作，结果如何？
+      description: 请注明在哪个目录运行了什么命令、是否重启宿主，以及预期和实际结果。用“旧目录”和“新目录”代替真实路径。
+      placeholder: |
+        1. 保留旧目录，将新版解压到新目录。
+        2. 在新目录运行安装命令，提示 pirten-local 已指向另一目录。
+        3. 重启 Codex 后，仍加载旧版插件。
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 环境与脱敏错误摘要
+      description: 按需补充系统、宿主和脚本运行环境版本。卸载问题请区分仍在加载的插件与保留的账号、任务记录或备份。

@@ -1,49 +1,71 @@
-name: 故障反馈
-description: 报告安装、派发、并发、交接、恢复或面板异常
+name: 运行故障
+description: 反馈账号、面板、派发、重试、导出、交接或恢复异常
 title: "[Bug] "
 body:
   - type: markdown
     attributes:
       value: |
-        请用最小示例描述问题。请勿上传密钥、账号脚本、完整会话、环境变量或含个人信息的截图。
-        即使额度不足或无法再次复现，也可以提交已有的脱敏证据。
+        无需再次派发或消耗额度。偶发问题可直接描述出错前的操作。
+        请勿粘贴凭据、账号脚本、环境变量或完整对话，也不要上传工作区归档。
+  - type: dropdown
+    id: edition
+    attributes:
+      label: 平台与宿主
+      options:
+        - Windows · DeepSeek Harness
+        - Windows · Codex CLI-Web
+        - Linux · Codex CLI-Web
+        - Linux · Codex CLI-CLI
+        - 源码运行或其他环境
+        - 暂时无法确定
+    validations:
+      required: true
   - type: dropdown
     id: component
     attributes:
-      label: 出现问题的位置
+      label: 哪一步出现异常？
       options:
-        - DSH 原生插件
-        - Web 主面板或补救面板
-        - 独立 Codex 插件
-        - Docker 工作槽或隔离仓
-        - 其他或暂时无法判断
+        - 账号导入、切换、保存或删除
+        - 预检、派发或并发调度
+        - Docker 隔离或工作槽启动
+        - 请求失败、重试或暂停
+        - 会话恢复、封存或工作区导出
+        - 交接、补丁验收或调用计数
+        - 网页或终端面板
+        - 其他或暂时无法确定
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: 版本或提交
-      placeholder: "例如 1.0.0-Beta，DSH 插件 2.9.7"
+      label: 发行版本或源码提交
+      description: 优先填写 ZIP 文件名中的发行版本。相同的插件版本可能对应不同发行包。
+      placeholder: "例如 0.1.1 或 Git 提交短哈希"
   - type: textarea
     id: reproduction
     attributes:
-      label: 复现步骤
-      description: 可附脱敏后的原始指令。涉及并发时请写明任务数量，以及是否在同一工作区新开过会话。
+      label: 出错前做了什么？
+      description: 写出最短操作步骤。涉及并发或恢复时，请区分重试原会话和新开会话。
       placeholder: |
-        1. 新建一个测试仓库
-        2. 在同一工作区分别发起两个独立任务
-        3. 第一批完成后请求接续
+        1. 在终端面板选择一个状态为 blocked 的工作槽
+        2. 确认导出工作区
     validations:
       required: true
   - type: textarea
     id: observed
     attributes:
-      label: 实际结果与预期结果
-      description: 若有错误，请附发生阶段、错误码和脱敏后的简短摘要。请注明是否出现重复派发、额外调用或文件丢失。
+      label: 预期和实际结果有何差异？
+      description: 如有重复派发、额外调用或数据丢失，请说明影响范围。
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
-      label: 运行环境与已尝试的排查
-      description: 按需填写操作系统、DSH 或 Codex CLI 版本、Docker 或本机模式、复现频率和临时解决办法。
+      label: 运行环境与已做的排查
+      description: 可补充系统和宿主版本、Docker 或本机模式、复现频率及临时解决办法。
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 错误码与脱敏摘要
+      description: 只摘录必要几行。可附 HTTP 状态、重试次数、工作槽状态或实际调用数，请隐去账号和本机路径。
+      render: text

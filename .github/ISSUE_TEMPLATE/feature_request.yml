@@ -1,39 +1,40 @@
 name: 功能建议
-description: 描述一个希望改进的工作流程、功能或兼容性需求
+description: 提出新功能、操作流程或平台兼容性改进
 title: "[Feature] "
 body:
   - type: markdown
     attributes:
       value: |
-        用日常说法描述你想完成的工作即可。示例中请使用虚构数据和占位符。
+        说清楚使用场景和希望看到的结果即可。示例请用虚构数据，省略凭据、账号脚本和私有项目内容。
   - type: textarea
     id: problem
     attributes:
       label: 你想完成什么工作，在哪里遇到了困难？
-      placeholder: 例如，在同一个项目里新开一个会话时，我想直接看到上一批还没有完成的工作。
+      placeholder: 例如，批次里有多个工作槽时，我需要逐个打开详情才能找出重试耗尽的任务。
     validations:
       required: true
   - type: textarea
     id: outcome
     attributes:
-      label: 希望看到什么结果？
-      description: 可以举一个使用示例，说明怎样算满足需求。
+      label: 怎样才算解决了这个问题？
+      description: 可以用一个具体操作和可观察的结果说明。
+      placeholder: 例如，在批次页选择“重试耗尽”后，只显示匹配的工作槽，并列出各自的重试次数。
     validations:
       required: true
   - type: dropdown
     id: scope
     attributes:
-      label: 适用范围
+      label: 哪些入口需要支持？
       multiple: true
       options:
-        - DSH 原生插件
-        - Web 面板
-        - 独立 Codex 插件
-        - Docker 隔离模式
-        - 本机模式
-        - 文档与安装
+        - Windows · DeepSeek Harness
+        - Windows · Codex CLI-Web
+        - Linux · Codex CLI-Web
+        - Linux · Codex CLI-CLI
+        - 安装器或构建工具
+        - 通用能力或其他平台
   - type: textarea
     id: tradeoffs
     attributes:
-      label: 其他考虑
-      description: 如有现用办法、兼容性要求、额度或数据保留方面的顾虑，可在这里补充。
+      label: 现有办法与限制
+      description: 如有替代做法，哪些地方仍然不便？可补充兼容性、额外调用、数据保留或权限方面的限制。
