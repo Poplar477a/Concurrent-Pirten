@@ -1,4 +1,8 @@
-# DSH Pirten 原生插件 · 2.9.7
+# Concurrent-Pirten
+
+[1.0.0-Beta 预发布与下载](https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/1.0.0-Beta) · [Codex 安装指南](codex/README.md) · [问题反馈与功能建议](https://github.com/Poplar477a/Concurrent-Pirten/issues/new/choose)
+
+本项目提供 DSH 原生插件 2.9.7 和独立 Codex 插件 1.3.1。下文介绍 DSH 端的功能、运行边界与开发流程。两个组件的安装方式见[预发布说明](docs/releases/1.0.0-Beta.md)。
 
 ## 2.9.7 封存对话保留期
 

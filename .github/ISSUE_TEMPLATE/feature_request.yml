@@ -1,0 +1,39 @@
+name: 功能建议
+description: 描述一个希望改进的工作流程、功能或兼容性需求
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        用日常说法描述你想完成的工作即可。示例中请使用虚构数据和占位符。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想完成什么工作，在哪里遇到了困难？
+      placeholder: 例如，在同一个项目里新开一个会话时，我想直接看到上一批还没有完成的工作。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 希望看到什么结果？
+      description: 可以举一个使用示例，说明怎样算满足需求。
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 适用范围
+      multiple: true
+      options:
+        - DSH 原生插件
+        - Web 面板
+        - 独立 Codex 插件
+        - Docker 隔离模式
+        - 本机模式
+        - 文档与安装
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: 其他考虑
+      description: 如有现用办法、兼容性要求、额度或数据保留方面的顾虑，可在这里补充。

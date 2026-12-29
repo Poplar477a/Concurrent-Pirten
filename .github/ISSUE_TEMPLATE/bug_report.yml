@@ -1,0 +1,49 @@
+name: 故障反馈
+description: 报告安装、派发、并发、交接、恢复或面板异常
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请用最小示例描述问题。请勿上传密钥、账号脚本、完整会话、环境变量或含个人信息的截图。
+        即使额度不足或无法再次复现，也可以提交已有的脱敏证据。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 出现问题的位置
+      options:
+        - DSH 原生插件
+        - Web 主面板或补救面板
+        - 独立 Codex 插件
+        - Docker 工作槽或隔离仓
+        - 其他或暂时无法判断
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交
+      placeholder: "例如 1.0.0-Beta，DSH 插件 2.9.7"
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 可附脱敏后的原始指令。涉及并发时请写明任务数量，以及是否在同一工作区新开过会话。
+      placeholder: |
+        1. 新建一个测试仓库
+        2. 在同一工作区分别发起两个独立任务
+        3. 第一批完成后请求接续
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: 实际结果与预期结果
+      description: 若有错误，请附发生阶段、错误码和脱敏后的简短摘要。请注明是否出现重复派发、额外调用或文件丢失。
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境与已尝试的排查
+      description: 按需填写操作系统、DSH 或 Codex CLI 版本、Docker 或本机模式、复现频率和临时解决办法。
