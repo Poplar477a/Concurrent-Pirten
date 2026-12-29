@@ -16,10 +16,11 @@ function gauge(title,n,max,target,color,note){
  return '<div><small>'+title+'</small><div class="split"><strong>'+fmt(n)+'</strong><small>/ '+fmt(max)+'</small></div><div class="track"><i class="'+(high?'alert':color)+'" style="width:'+Math.min(100,(n||0)/max*100)+'%"></i><em style="left:'+target/max*100+'%"></em></div><small>'+note+'</small></div>'
 }
 function audit(r){
- const mode=r.released?'已释放 · Git 已归档':r.notStarted?'未启动':r.interrupted?'已中止':r.legacy?'旧版共享容器':r.sealed?(r.archived?'已封存 · Git 已归档':'已停止 · 待复核'):r.phase==='prepared'?'已准备 · 待启动':r.queued?'待创建':r.gitVerified?'独立容器 · 联网':'待核实'
+ const mode=r.released?(r.releaseReason==='retention'?(r.workArchive?'对话已过期 · 工作副本已保存':'对话已过期 · Git 已归档'):'已释放 · Git 已归档'):r.notStarted?'未启动':r.interrupted?'已中止':r.legacy?'旧版共享容器':r.sealed?(r.archived?'已封存 · Git 已归档':'已停止 · 待复核'):r.phase==='prepared'?'已准备 · 待启动':r.queued?'待创建':r.gitVerified?'独立容器 · 联网':'待核实'
+ const expiry=r.expiresAt&&!r.released?'<span>对话到期 '+esc(new Date(r.expiresAt).toLocaleString())+'</span>':''
  const state=r.gitVerified?(r.uncommitted?'有未提交改动':'工作树干净'):'Git 未核实'
  const short=x=>x?esc(x.slice(0,10)):'—'
- return '<div class="audit"><span class="badge '+(r.legacy||r.uncommitted||r.gitAudit==='review'?'warn':r.gitVerified?'ok':'')+'">'+mode+'</span>'+
+ return '<div class="audit"><span class="badge '+(r.legacy||r.uncommitted||r.gitAudit==='review'?'warn':r.gitVerified?'ok':'')+'">'+mode+'</span>'+expiry+
  (r.emergency?.stale===true?'<span class="badge warn">紧急修复已更新（未入封存）</span><span>修复后 '+fmt(r.emergency.callsAfter)+' 次调用 · 提交 <code>'+short(r.emergency.commitAfter)+'</code></span>':'')+
  '<span>'+state+'</span><span>容器 <code>'+esc(r.container||'—')+'</code></span><span>目录 <code>'+esc(r.dir||'—')+'</code></span>'+
  '<span>分支 <code>'+esc(r.branch||r.expected||'—')+'</code></span><span>基线 → 当前 <code>'+short(r.base)+' → '+short(r.commit)+'</code></span>'+
@@ -339,7 +340,7 @@ async function loadEmergency(){
  try{
    const data=await api('/emergency')
    const items=data.items||[]
-   $('emergencyMessage').textContent='当前可原地修复 '+data.count+' 个封存槽位；并发占用 '+(data.occupied??'—')+' / '+(data.policy?.limit??'—')+'。清单来自封存记录快照，执行前会核对容器与会话现场。'
+   $('emergencyMessage').textContent='当前可原地修复 '+data.count+' 个封存槽位；并发占用 '+(data.occupied??'—')+' / '+(data.policy?.limit??'—')+'。封存对话保留 6 小时，原地修复结束后重新计时。到期删除对话容器，保留代码与审计。'
    const box=$('emergencyRows');box.replaceChildren()
    if(!items.length){const p=document.createElement('p');p.textContent='没有待修复的封存槽位。';box.append(p)}
    for(const item of items.slice(0,40)){

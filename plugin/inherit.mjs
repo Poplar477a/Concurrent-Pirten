@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {input,location,docker,vault,inspect,loadPlan} from './isolation.mjs'
+import {preservedDraft,input,location,docker,vault,inspect,loadPlan} from './isolation.mjs'
 import {stress} from './stress.mjs'
 import {fail} from './safety.mjs'
 const state=join(homedir(),'.dsh/state/pirten')
@@ -14,7 +14,9 @@ export function fromTar(bytes,file){
  const size=parseInt(bytes.toString('ascii',124,136),8)
  const name=bytes.toString('utf8',0,100).split('\0')[0]
  expect(name===file&&[0,48].includes(bytes[156])&&Number.isSafeInteger(size)&&size>0&&size<=100000&&bytes.length>=512+size,'草稿非预期普通文件')
- let value=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(512,512+size))
+ return checkedDraft(file,new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(512,512+size)))
+}
+function checkedDraft(file,value){
  // Keep credentials out of the restored worktree, including local HTTP fixtures.
  // Only transform matching request/assertion pairs in Python tests, before scanning.
  if(/^test_[\w]+\.py$/.test(file)){
@@ -35,6 +37,9 @@ export async function draftOf(id,slot,file,dir){
  const loc=location(id,slot)
  const {cid}=read(join(dir,slot+'.prepared'))
  expect(/^[a-f0-9]{64}$/.test(cid)&&read(join(dir,slot+'.live')).cid===cid,'历史执行身份不匹配')
+ const archive=()=>read(join(dir,slot+'.final')).metrics?.workArchive
+ const saved=archive()
+ if(saved?.work)return checkedDraft(file.split('/').at(-1),await preservedDraft(id,slot,file,saved.work))
  const proof=await docker('inspect','--type','container','--format','{{.Id}}|{{.Name}}|{{index .Config.Labels "pirten.workspace.v2"}}|{{len .Mounts}}|{{.State.Status}}',cid)
  expect(proof===[cid,'/'+loc.name,id,0,'exited'].join('|'),'只能恢复归属明确的已停止容器')
  const {stdout}=await promisify(execFile)('docker.exe',['cp',cid+':'+loc.dir+'/'+file,'-'],{windowsHide:true,encoding:'buffer',timeout:10000,maxBuffer:130000})
@@ -59,7 +64,7 @@ export async function sourcesFor(r,digest){
    const diag=join(dir,slot+'.diagnosis.json')
    const detail=fs.existsSync(diag)?read(diag):null
    const interrupted=m.streamFailure||detail?.id===r.id&&detail.slot===slot&&detail.commit===m.commit&&detail.reason
-   expect(interrupted&&m.commit===r.head&&m.dirtyCount===1&&!m.changed&&m.uncommitted&&!m.released,'仅支持恢复原基线上单文件传输中断的现场')
+   expect(interrupted&&m.commit===r.head&&m.dirtyCount===1&&!m.changed&&m.uncommitted&&(!m.released||m.workArchive?.work),'仅支持恢复原基线上单文件传输中断的现场')
    row.draft=await draftOf(r.id,slot,file,dir)
   }
   entries.push(row)

@@ -2,7 +2,7 @@ import {recordFailure,requireTransport,transportState} from './transport.mjs'
 import {captureNote,completionOf,eligibleLength} from './handoff.mjs'
 import {fault,redact} from './safety.mjs'
 import {readSidecar} from './sidecar.mjs'
-import {cooldown,hold,operatorPause,removeVerified} from './lifecycle.mjs'
+import {cooldown,hold,operatorPause} from './lifecycle.mjs'
 import {guard,protectedPath,outsideCount} from './guard.mjs'
 import {bindBatch,policy,acquireSeat,freeSeat} from './limits.mjs'
 import {archiveSlot,vault,inspect,prepare,hasRustImage,execute,docker,location,loadPlan} from './isolation.mjs'
@@ -127,7 +127,7 @@ export async function start(w,head,id,scope){
    fs.mkdirSync(dir)
    const series=scope.sequence?{batch:scope.sequence.batch,previous:scope.sequence.prior.length,
      remaining:scope.sequence.remaining.length,fixed:scope.sequence.fixed}:undefined
-   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.6',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
+   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.7',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
  },state),'账号变更或忙碌，停止派发')
  try{
    const worker=spawn(process.execPath,[join(import.meta.dirname,'worker.mjs'),id],{windowsHide:true,detached:true,stdio:'ignore'})
@@ -136,7 +136,7 @@ export async function start(w,head,id,scope){
    return {id,key,workspaces:w.tasks.map(t=>location(id,t.slot)),status:'queued'}
  }catch(e){writeAtomic(join(dir,'outcome.json'),{status:'preflight_failed',error:fault(e,'spawn')});release(id);throw e}
 }
-function writeAtomic(file,value){
+export function writeAtomic(file,value){
  const temp=file+'.'+randomUUID()
  const fd=fs.openSync(temp,'wx')
  try{fs.writeSync(fd,JSON.stringify(value));fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
@@ -213,7 +213,7 @@ export async function work(id,io={}){
   const prepareSlot=io.prepare||prepare,executeSlot=io.execute||execute
   const measureSlot=io.measure||measure,archive=io.archiveSlot||archiveSlot
   const dockerRun=io.docker||docker,acquire=io.acquireSeat||acquireSeat
-  const free=io.freeSeat||freeSeat,releaseContainer=io.removeVerified||removeVerified
+  const free=io.freeSeat||freeSeat
   let outcome={status:'preflight_failed'}
   const peaks={prepared:0,executing:0},started={prepared:0,executing:0}
   let pause=null
@@ -411,11 +411,7 @@ export async function work(id,io={}){
           if(loc)try{
             await dockerRun('stop','-t','3',loc.cid)
             metrics.sealed=true
-            if(plan.scope.native&&metrics.archived&&metrics.gitAudit==='verified'){
-              writeAtomic(join(dir,slot+'.final'),{result:{slot,exit,seconds:(Date.now()-startedAt)/1000},metrics})
-              try{await releaseContainer(loc.cid,id,slot);metrics.released=true}
-              catch(e){metrics.cleanupError=fault(e,'cleanup')}
-            }
+            metrics.sealedAt=Date.now()
             preparing=Math.max(0,preparing-1)
           }catch(e){metrics.cleanupError=fault(e,'seal');pauseBatch(slot,'seal_failed')}
         }

@@ -471,6 +471,9 @@ test('eight groups of four all enter the executor before any group is released',
  const out=await pending
  assert.equal(out.peaks.executing,32)
  assert.equal(out.status,'finished')
+ const saved=JSON.parse(fs.readFileSync(join(fixture.dir,'slot00.final'))).metrics
+ assert.equal(saved.sealed,true)
+ assert.ok(saved.sealedAt>0&&!saved.released)
  assert.equal(fs.readdirSync(fixture.root).filter(n=>n.startsWith('seat-')).length,0)
  for(const file of fs.readdirSync(fixture.dir))fs.unlinkSync(join(fixture.dir,file))
  fs.rmdirSync(fixture.dir)
@@ -557,7 +560,7 @@ test('stream failures preserve dirty and committed slots and allow siblings alre
  for(let n=0;n<4;n++){
    const cp=JSON.parse(fs.readFileSync(join(f.dir,'slot0'+n+'.checkpoint.json')))
    assert.equal(cp.archived,n===3)
-   assert.equal(cp.retained,n!==3)
+   assert.equal(cp.retained,true)
    assert.equal(cp.replayAllowed,false)
    assert.equal(cp.commitCount,n===0?0:1)
    assert.equal(cp.dirtyCount,n===0?1:0)

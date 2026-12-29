@@ -107,7 +107,28 @@ function watchTransfer(p){
 export async function pipe(from,to,launch=spawn){
  const [kind,interactive,cid,...command]=to
  if(kind!=='exec'||interactive!=='-i'||!['git','tar'].includes(command[0]))throw Error('invalid destination')
- const stage=command[0]==='tar'?'runtime_rules':'git_snapshot'
+ return transfer(from,cid,command,command[0]==='tar'?'runtime_rules':'git_snapshot',launch)
+}
+const retentionScript=()=>readFileSync(new URL('./retention-store.py',import.meta.url),'utf8')
+export async function preserveWork(cid,id,slot,project){
+ const loc=location(id,slot),v=await inspect(vault)
+ if(!/^[a-f0-9]{64}$/.test(cid)||!/^[a-z][a-z0-9-]{0,39}$/.test(project))throw Error('Invalid archive identity')
+ const hashes={}
+ for(const [kind,source] of [['work',loc.dir],['git','/workspace/'+project+'/.git']]){
+   const command=['python3','-I','-B','-c',retentionScript()]
+   await transfer(['cp',cid+':'+source,'-'],v,[...command,'save',id,slot,kind],'sealed_work',spawn)
+   hashes[kind]=await docker('exec',v,...command,'digest',id,slot,kind)
+   if(!/^[a-f0-9]{64}$/.test(hashes[kind]))throw Error('Invalid work archive')
+ }
+ return hashes
+}
+export async function preservedDraft(id,slot,file,proof){
+ location(id,slot)
+ if(!/^[a-f0-9]{64}$/.test(proof))throw Error('Missing work archive receipt')
+ const v=await inspect(vault)
+ return JSON.parse(await docker('exec',v,'python3','-I','-B','-c',retentionScript(),'read',id,slot,'work',file,proof))
+}
+async function transfer(from,cid,command,stage,launch){
  const child=(args,stdio)=>launch('docker.exe',args,{windowsHide:true,stdio,timeout:120000})
  const source=child(from,['ignore','pipe','pipe'])
  const sent=watchTransfer(source)

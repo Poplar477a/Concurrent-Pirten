@@ -15,7 +15,7 @@ const plan=await loadPlan(id)
 assert.ok(plan.scope.test&&plan.w.tasks.length===2)
 const bundle=plan.w.tasks.map(t=>{
  const {metrics}=read(join(root,id,t.slot+'.final'))
- assert.ok(metrics.gitAudit==='verified'&&metrics.released&&metrics.highEffort&&metrics.testModelMatched)
+ assert.ok(metrics.gitAudit==='verified'&&(metrics.released||metrics.sealed&&metrics.sealedAt>0)&&metrics.highEffort&&metrics.testModelMatched)
  return {slot:t.slot,head:metrics.commit,files:t.owned_files}
 })
 const target=await inspect(vault)

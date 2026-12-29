@@ -1,3 +1,4 @@
+import {retentionMs,scheduleRetention} from './retention.mjs'
 import {operatorPause,setOperatorPause} from './lifecycle.mjs'
 import {readSidecar} from './sidecar.mjs'
 import {externalRecovery} from './coordinator.mjs'
@@ -114,6 +115,9 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
     const listResult=listEmergency({state}),runs=statusEmergency({state})
     return {ok:true,count:listResult.count,items:listResult.items,runs:runs.runs,policy:runs.policy,occupied:runs.occupied}
   }
+  if(path==='/retention'){
+    try{return JSON.parse(fs.readFileSync(join(state,'retention.json'),'utf8'))}catch{return {pending:true}}
+  }
   if(path==='/batches')return memo('batches',1500,async()=>({version,operatorUntil:operatorPause(state,policy(state).account),transport:transportState(state,policy(state)),bindings:bindingStats(join(state,'native')),groups:groups(state),preparations:sourceActivity(),batches:list({updates:true}),...profiles(state),...policy(state),levels,occupied:seats(state).length}))
   if(path==='/recent')return memo('recent',45000,async()=>({recent:await history()}))
   const batch=list().find(x=>path==='/batch/'+x.id)
@@ -122,10 +126,17 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
   const revision=!batch.legacy&&batch.state!=='pending'?fs.statSync(join(state,batch.id)).mtimeMs:undefined
   return memo(batch.id+batch.state,batch.state==='pending'?650:30000,async()=>{
     const [r,plan]=await Promise.all([status(batch.id,undefined,state),memo('plan:'+batch.id,600000,async()=>({tasks:await taskList(batch)})).catch(()=>({tasks:[]}))])
+    const repairs=listRecords(state).filter(r=>r.batch===batch.id)
     const rows=batch.slots.map(slot=>{
       const {exit,seconds}=r.results?.find(x=>x.slot===slot)||{}
       const loc=r.workspaces?.find(x=>x.slot===slot)
-      const {note,providerDetail,...telemetry}=r.slots?.[slot]||{}
+      const {note,providerDetail,retiring,...telemetry}=r.slots?.[slot]||{}
+      if(telemetry.sealed&&!telemetry.released){
+        const history=repairs.filter(r=>r.slot===slot)
+        const at=telemetry.sealedAt??fs.statSync(join(state,batch.id,slot+'.final')).mtimeMs
+        if(!history.some(r=>['reserved','launched'].includes(r.phase)))
+          telemetry.expiresAt=Math.max(at,...history.map(r=>r.finishedAt||0))+retentionMs
+      }
       return {slot,exit,seconds,summary:plan.tasks.find(t=>t.slot===slot)?.task?.slice(0,115),container:loc?.name,dir:loc?.dir,base:r.head,legacy:r.legacy,expected:loc?.branch,...telemetry}
     })
     return {telemetry:r.telemetry,pause:r.pause,peaks:r.peaks,started:r.started,rows,classification:classifySlots(rows)}
@@ -308,13 +319,15 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
  web.headersTimeout=15000
  web.requestTimeout=30000
  web.keepAliveTimeout=5000
+ let stopRetention
  web.once('listening',()=>{
+   if(!external&&state===defaultRoot&&port===18732)stopRetention=scheduleRetention(state)
    const address=web.address()
    if(address&&typeof address==='object')host='127.0.0.1:'+address.port
  })
  const tick=setInterval(publish,1000);tick.unref()
  const rescueTick=setInterval(collectEmergencies,5000);rescueTick.unref()
- web.once('close',()=>{clearInterval(tick);clearInterval(rescueTick)})
+ web.once('close',()=>{clearInterval(tick);clearInterval(rescueTick);stopRetention?.()})
  if(listen)web.listen(port,'127.0.0.1')
  return web
 }

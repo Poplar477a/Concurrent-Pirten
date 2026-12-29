@@ -15,7 +15,7 @@ const {id}=JSON.parse(readFileSync(join(homedir(),'.dsh/state/pirten/native',has
 const state=await get('/batches')
 assert.deepEqual(state.levels,[1,2,4,8,16,32])
 const batch=await get('/batch/'+id)
-assert.ok(batch.rows.length===2&&batch.rows.every(x=>x.gitAudit==='verified'&&x.released&&x.highEffort&&x.testModelMatched))
+assert.ok(batch.rows.length===2&&batch.rows.every(x=>x.gitAudit==='verified'&&(x.released||x.sealed&&x.sealedAt>0)&&x.highEffort&&x.testModelMatched))
 for(const row of batch.rows){
  const p=await get('/instruction/'+id+'/'+row.slot)
  assert.ok(p.text.includes('node --test'))

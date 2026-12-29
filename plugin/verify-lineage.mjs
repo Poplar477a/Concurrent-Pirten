@@ -49,7 +49,7 @@ for(const {slot,owned_files} of plan.w.tasks){
  assert.ok(!seen.has(prepared.cid));seen.add(prepared.cid)
  if(m.archived){
   assert.equal(m.gitAudit,'verified')
-  assert.ok(m.released&&m.commit!==source.head&&m.changed===1)
+  assert.ok((m.released||m.sealed&&m.sealedAt>0)&&m.commit!==source.head&&m.changed===1)
   sources.push({slot,source,b,head:m.commit,count:m.commitCount})
  }
  rows.push({slot,origin:source.kind,recovered:b===supplement,outcome:m.gitAudit,exit:result.exit,calls:m.calls,tools:m.tools,commits:m.commitCount,changed:m.changed,stream:m.streamFailure,provider:m.providerDenied,released:!!m.released,start:m.startMs,end:m.endMs})

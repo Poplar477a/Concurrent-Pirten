@@ -286,7 +286,7 @@ export async function gitRange(cid,loc,from,to='HEAD',run=docker){
  const namesRaw=await run('exec',cid,'git','-C',loc.dir,'diff','--name-only',from+'..'+to)
  return {count,names:namesRaw?String(namesRaw).split(/\r?\n/).filter(Boolean):[]}
 }
-async function verifiedPlan(id,loader){
+export async function verifiedPlan(id,loader){
  let info
  try{info=await loader(id)}catch{fail('PLAN_UNAVAILABLE','无法读取隔离计划，确认隔离库可用')}
  if(!info||digest(info.w,info.head,info.scope)!==id)fail('PLAN_MISMATCH','隔离计划校验失败')
@@ -384,7 +384,7 @@ export function listRecords(state=defaultState){
 function activeRecords(state,now=Date.now()){
  return listRecords(state).filter(record=>activePhase(record.phase)&&now-(record.createdAt||0)<45*60*1000)
 }
-async function withLock(state,fn){
+export async function withLock(state,fn){
  const dir=recordDir(state)
  fs.mkdirSync(dir,{recursive:true})
  const lock=join(dir,'.lock'),token=randomBytes(8).toString('hex'),start=Date.now()
@@ -462,6 +462,8 @@ export async function runEmergency({batch,slot,prompt,state=defaultState,deps={}
  const runId=randomBytes(16).toString('hex')
  let record,occupiedCount=0
  await withLock(state,async()=>{
+  const latest=safeJson(join(state,id,slot+'.final'))?.metrics
+  if(!latest?.sealed||latest.released||latest.retiring)fail('SEALED_RELEASED','封存会话已清理或正在清理')
   const current=policy(state)
   const occupiedNow=seats(state).length+activeRecords(state,now).length
   if(occupiedNow>=current.limit)

@@ -1,6 +1,6 @@
 {
-  "name": "dsh-pirten-workspaces-v296",
-  "version": "2.9.6",
+  "name": "dsh-pirten-workspaces-v297",
+  "version": "2.9.7",
   "private": true,
   "type": "module",
   "engines": {
@@ -13,7 +13,7 @@
   },
   "scripts": {
     "check": "node --check native.mjs && node --check coordinator.mjs && node --check state.mjs && node --check core.mjs && node --check sidecar.mjs && node --check dashboard.mjs && node --check emergency.mjs && node --check worker.mjs && node --check remedy.mjs && node --check transport.mjs && node --check view.js && npm test",
-    "test": "node --test recovery.test.mjs continuity.test.mjs continuity-flow.test.mjs handoff-flow.test.mjs handoff.test.mjs bindings.test.mjs test.mjs native.test.mjs inherit.test.mjs pipe.test.mjs safety.test.mjs guard.test.mjs intent.test.mjs toolchain.test.mjs ramp.test.mjs parallel-intent.test.mjs combine.test.mjs mediation.test.mjs emergency.test.mjs bundle.test.mjs transport.test.mjs reliability.test.mjs dashboard.test.mjs scan.test.mjs limits.test.mjs state.test.mjs sidecar.test.mjs acceptance.test.mjs accounts.test.mjs instructions.test.mjs remedy-cli.test.mjs source-sync.test.mjs worker.test.mjs"
+    "test": "node --test retention.test.mjs recovery.test.mjs continuity.test.mjs continuity-flow.test.mjs handoff-flow.test.mjs handoff.test.mjs bindings.test.mjs test.mjs native.test.mjs inherit.test.mjs pipe.test.mjs safety.test.mjs guard.test.mjs intent.test.mjs toolchain.test.mjs ramp.test.mjs parallel-intent.test.mjs combine.test.mjs mediation.test.mjs emergency.test.mjs bundle.test.mjs transport.test.mjs reliability.test.mjs dashboard.test.mjs scan.test.mjs limits.test.mjs state.test.mjs sidecar.test.mjs acceptance.test.mjs accounts.test.mjs instructions.test.mjs remedy-cli.test.mjs source-sync.test.mjs worker.test.mjs"
   },
   "dependencies": {
     "zod": "3.25.76"
