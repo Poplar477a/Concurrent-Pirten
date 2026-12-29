@@ -35,7 +35,7 @@ test('installer copy list closes every local import of runtime modules',()=>{
  const block=installer.match(/foreach\(\$name in ([^)]*)\)\{/)
  assert(block,'copy list not found')
  const copied=new Set(Array.from(block[1].matchAll(/'([^']+)'/g),match=>match[1]))
- for(const required of ['emergency.mjs','emergency-run.ps1','dashboard.mjs','dashboard.html','view.js','remedy.mjs','coordinator.mjs','budget.py','worker-AGENTS.md'])assert(copied.has(required),required)
+ for(const required of ['emergency.mjs','emergency-run.ps1','dashboard.mjs','dashboard.html','view.js','remedy.mjs','coordinator.mjs','budget.py','worker-AGENTS.md','error-view.mjs','workspace-export.mjs','workspace_export.py'])assert(copied.has(required),required)
  const missing=[]
  for(const name of copied){
   if(!name.endsWith('.mjs'))continue

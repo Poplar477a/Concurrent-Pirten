@@ -13,6 +13,12 @@ if(!$Account -or !$Provider){throw 'Missing profile'}
 if($Account -ceq 'original'){$file='E:/pirten-box-runtime/.secrets/pirten-pirten.dpapi'}
 elseif($Account -ceq 'developer'){$file=Join-Path $base 'developer-v1.dpapi'}
 else{$file=Join-Path $base "$Account.dpapi"}
+if($Account -cmatch '^p[0-9a-f]{32}$'){
+ $policy=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $base 'limits.json')))
+ $items=@($policy.accounts | Where-Object { $_.id -ceq $Account })
+ if($items.Count -ne 1 -or $items[0].provider -cne $Provider){throw 'Profile unavailable'}
+ if($items[0].storage -ceq 'temporary' -and [long]$items[0].expiresAt -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()){throw 'Profile expired'}
+}
 $secret=ConvertTo-SecureString -String ([IO.File]::ReadAllText($file).Trim())
 $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
 try {

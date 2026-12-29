@@ -16,7 +16,13 @@ export function profiles(dir=root){
   {id:'developer',name:'开发者计划',provider:'ws',limit:2,confirmed:2}]
  if(!Number.isSafeInteger(item.rev)||!Array.isArray(accounts)||!accounts.some(a=>a.id===account)||
    accounts.some(a=>!validId(a.id)||!['free','ws'].includes(a.provider)||!levels.includes(a.limit)||!levels.includes(a.confirmed)||a.limit>a.confirmed||typeof a.name!=='string'))throw Error('invalid policy')
- return {account,rev:item.rev,accounts:accounts.map(({id,name,provider,limit,confirmed})=>({id,name,provider,limit,confirmed}))}
+ for(const a of accounts){
+  if(a.storage!==undefined&&!['temporary','permanent'].includes(a.storage)||
+    a.expiresAt!==undefined&&(!Number.isSafeInteger(a.expiresAt)||a.expiresAt<0)||
+    a.storage==='temporary'&&!(a.expiresAt>0)||a.storage==='permanent'&&a.expiresAt!==0)throw Error('invalid policy')
+ }
+ return {account,rev:item.rev,accounts:accounts.map(({id,name,provider,limit,confirmed,storage,expiresAt})=>
+  ({id,name,provider,limit,confirmed,...(storage?{storage,expiresAt}:{})}))}
 }
 export function policy(dir=root){
  const {account,rev,accounts}=profiles(dir)
@@ -25,10 +31,13 @@ export function policy(dir=root){
 }
 function save(doc,dir){
  const tmp=join(dir,randomUUID()+'.tmp')
- const {limit,confirmed}=doc.accounts.find(a=>a.id===doc.account)
- fs.writeFileSync(tmp,JSON.stringify({...doc,limit,confirmed,rev:doc.rev+1}),{flag:'wx'})
- fs.renameSync(tmp,join(dir,'limits.json'))
- return policy(dir)
+ const {limit,confirmed,provider}=doc.accounts.find(a=>a.id===doc.account)
+ const rev=doc.rev+1
+ try{
+   fs.writeFileSync(tmp,JSON.stringify({...doc,limit,confirmed,rev}),{flag:'wx'})
+   fs.renameSync(tmp,join(dir,'limits.json'))
+ }finally{try{fs.unlinkSync(tmp)}catch(error){if(error.code!=='ENOENT')throw error}}
+ return {limit,confirmed,provider,account:doc.account,rev}
 }
 export function registerAccount(item,rev,dir=root){
  return locked(dir,()=>{
@@ -60,6 +69,47 @@ export function switchAccount({id,rev},dir=root,canSwitch=()=>true){
   if(activeEmergencyCount(dir)>0||!canSwitch(doc.account))return null
   doc.account=id
   return save(doc,dir)
+ })
+}
+export function persistAccount({id,rev,confirm},dir=root,canChange=()=>true,store=()=>()=>{}){
+ return locked(dir,()=>{
+   const doc=profiles(dir),account=doc.accounts.find(a=>a.id===id)
+   if(confirm!==true||!/^p[0-9a-f]{32}$/.test(id)||doc.rev!==rev||!account||seats(dir).length||
+     fs.existsSync(join(dir,'active'))||activeEmergencyCount(dir)>0||!canChange(id))return null
+   if(fs.readdirSync(dir).some(name=>/^[a-f0-9]{64}$/.test(name)&&fs.existsSync(join(dir,name,'plan.json'))&&!fs.existsSync(join(dir,name,'outcome.json'))))return null
+   if(account.storage==='permanent')return {persisted:true,...policy(dir)}
+   if(account.storage==='temporary'&&account.expiresAt<=Date.now())return null
+   const undo=store(account)
+   try{
+     account.storage='permanent';account.expiresAt=0
+     return {persisted:true,...save(doc,dir)}
+   }catch(error){try{undo()}catch{};throw error}
+ })
+}
+export function expireAccounts(dir,erase,now=Date.now()){
+ return locked(dir,()=>{
+   let expired=0
+   for(const account of profiles(dir).accounts){
+     if(account.storage!=='temporary'||account.expiresAt>now)continue
+     erase(account)
+     expired++
+   }
+   return expired
+ })
+}
+export function removeAccount({id,rev,confirm},dir=root,canRemove=()=>true,erase=()=>{}){
+ return locked(dir,()=>{
+   const doc=profiles(dir)
+   if(confirm!==true||!/^p[0-9a-f]{32}$/.test(id)||doc.rev!==rev||!doc.accounts.some(a=>a.id===id)||
+     seats(dir).length||fs.existsSync(join(dir,'active'))||activeEmergencyCount(dir)>0)return null
+   if(fs.readdirSync(dir).some(name=>/^[a-f0-9]{64}$/.test(name)&&fs.existsSync(join(dir,name,'plan.json'))&&!fs.existsSync(join(dir,name,'outcome.json'))))return null
+   if(!canRemove(id))return null
+   const fallback=doc.accounts.find(a=>a.id!==id)
+   if(!fallback)return null
+   erase(doc.accounts.find(a=>a.id===id))
+   doc.accounts=doc.accounts.filter(a=>a.id!==id)
+   if(doc.account===id)doc.account=doc.accounts.some(a=>a.id==='original')?'original':fallback.id
+   return {deleted:true,id,...save(doc,dir)}
  })
 }
 export function bindBatch(scope,fn,dir=root){

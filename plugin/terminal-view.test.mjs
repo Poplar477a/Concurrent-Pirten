@@ -42,7 +42,7 @@ test('accounts lists sequence and name without exposing account identifiers', ()
 
 test('batch combines summary and task detail flags', () => {
   const text = batch(
-    {id: batchId, project: '仓库 alpha', path: hostPath, credential: 'CREDENTIAL_PLACEHOLDER', state: 'review', parallel: 2, running: 1, queued: 0, model: 'gpt-6.3-astra', effort: 'high', remaining: 3},
+    {id: batchId, project: '仓库 alpha', path: hostPath, credential: 'REDACTED', state: 'review', parallel: 2, running: 1, queued: 0, model: 'gpt-6.3-astra', effort: 'high', remaining: 3},
     {rows: [{state: 'running', calls: 18, peakInput: 42, stage: 'handoff', pendingTools: 1, unmatchedTools: 0, changed: 2, patch: true, handoffExists: true}]}
   )
   assert.match(text, /状态：待复核/)
@@ -51,7 +51,26 @@ test('batch combines summary and task detail flags', () => {
   assert.match(text, /预算：调用 18 次/)
   assert.match(text, /工具配对：待返回 1 · 未配对 0/)
   assert.match(text, /补丁：已记录 · 文件 2 个 · 交接：已登记/)
-  assert.doesNotMatch(text, /BATCH_ID_PLACEHOLDER|HOST_PATH_PLACEHOLDER|CREDENTIAL_PLACEHOLDER/)
+  assert.doesNotMatch(text, /BATCH_ID_PLACEHOLDER|HOST_PATH_PLACEHOLDER|REDACTED/)
+})
+
+test('batch distinguishes a rejected request, recovery, exhaustion and missing evidence', () => {
+  const retry = {attempts: 2, limit: 5, state: 'recovered', error: 'HTTP_503', status: 503, nextRetryAt: 0}
+  const providerFailure = {code: 'UPSTREAM_CREDENTIAL_REJECTED', status: 400, source: 'stderr', retryable: false}
+  const text = batch({}, {rows: [
+    {state: 'blocked', providerFailure, error: providerFailure.code},
+    {state: 'review', retry},
+    {state: 'blocked', retry: {...retry, attempts: 5, state: 'exhausted', error: 'RATE_LIMIT', status: 429}},
+    {state: 'review'},
+    {state: 'blocked', error: ['REDACTED'], retry: {...retry, error: 'REDACTED'}, providerFailure: {...providerFailure, source: 'REDACTED'}}
+  ]})
+  const tasks = text.split(/任务 \d+：/).slice(1)
+  assert.match(tasks[0], /重试未记录.*凭据.*UPSTREAM_CREDENTIAL_REJECTED.*HTTP 400/)
+  assert.match(tasks[1], /重试 2\/5.*已恢复.*服务暂不可用.*HTTP_503.*HTTP 503/)
+  assert.match(tasks[2], /重试 5\/5.*用尽.*限流.*RATE_LIMIT.*HTTP 429/)
+  assert.match(tasks[3], /重试未记录/)
+  assert.doesNotMatch(tasks[4], /凭据|HTTP 400/)
+  assert.doesNotMatch(text, /0\/5|REDACTED/)
 })
 
 test('history shows records while omitting references', () => {

@@ -6,7 +6,7 @@ from pathlib import Path
 import acceptance
 import retention
 from content_safety import SECRET, findings
-from provider_error import valid_failure
+from provider_error import valid_failure, valid_retry
 
 HERE=Path(__file__).resolve().parent
 HOME=Path.home()/".pirten-codex"
@@ -162,13 +162,41 @@ def web_selection():
     check(type(limit)==int and limit in (1,2,4,8,16,32) and limit<=items[0]["confirmed"],"WEB_ACCOUNT_INVALID")
     return account,items[0]["provider"],limit
 
+def credential_record(account):
+    doc=read(HOME/'web'/'limits.json')
+    items=[a for a in doc['accounts'] if a['id']==account]
+    check(len(items)==1,'WEB_ACCOUNT_INVALID')
+    row=items[0]
+    storage=row.get('storage','permanent' if sys.platform=='win32' else 'temporary')
+    check(storage in ('temporary','permanent'),'WEB_ACCOUNT_INVALID')
+    expires=row.get('expiresAt',0)
+    check(type(expires)==int and expires>=0,'WEB_ACCOUNT_INVALID')
+    if storage=='temporary' and expires:
+        check(expires>time.time_ns()//1000000,'WEB_ACCOUNT_EXPIRED')
+    check(storage!='permanent' or expires==0,'WEB_ACCOUNT_INVALID')
+    return row,storage
+
+def permanent_credential(account,provider):
+    try:
+        value=json.loads(command(['node',str(HERE/'credential_store.mjs')],
+            json.dumps(dict(root=str(HOME/'web'),account=account,provider=provider)).encode(),timeout=5))
+        check(value.get('account')==account and value.get('provider')==provider,'WEB_ACCOUNT_INVALID')
+        return value['key'],value['actor']
+    except (OSError,ValueError,KeyError,sp.TimeoutExpired):
+        raise ValueError('WEB_ACCOUNT_EXPIRED') from None
+
 def web_profile(cfg):
     # An explicit opt-in selects the local panel account, even without a Web server.
     check(sys.platform in ("linux","win32") and cfg["mode"]=="docker","ACCOUNT_REQUIRES_DOCKER")
     account,provider,limit=web_selection()
     selected=dict(cfg,limit=min(cfg["limit"],limit),repoLimit=cfg["limit"],accountLimit=limit,
                   webAccount=account,webProvider=provider)
-    # doctor and plan only check availability. Resolve credentials at worker startup.
+    # doctor and plan check availability without returning decrypted values.
+    record,storage=credential_record(account)
+    check(record['provider']==provider,'WEB_ACCOUNT_INVALID')
+    if sys.platform=='linux' and storage=='permanent':
+        check((HOME/'web'/(account+'.vault')).is_file(),'WEB_ACCOUNT_EXPIRED')
+        return selected
     if sys.platform=="win32":
         import web_vault
         check(web_vault.present(HOME/"web",account),"WEB_ACCOUNT_EXPIRED")
@@ -221,7 +249,14 @@ def environment(smoke,web_serial=None,provider="free",web_account=None):
     env={k:os.environ[k] for k in keep if k in os.environ}
     if not smoke:
         if web_serial or web_account:
-            if sys.platform=="win32":
+            storage='temporary'
+            if web_account:
+                record,storage=credential_record(web_account)
+                check(record['provider']==provider,'WEB_ACCOUNT_INVALID')
+            if sys.platform=='linux' and storage=='permanent':
+                key,actor=permanent_credential(web_account,provider)
+                sep=bool(actor)
+            elif sys.platform=="win32":
                 import web_vault
                 try:key,actor=web_vault.load(HOME/"web",web_account,provider)
                 except (OSError,ValueError):raise ValueError("WEB_ACCOUNT_EXPIRED") from None
@@ -257,7 +292,8 @@ def safe_meter(row):
     check(stage in {"normal","warn","finish","handoff","commit","stop","invalid","offline"},"BAD_STAGE")
     nums=("calls","peak","lastInput","pendingTools","unmatchedTools","callsToStop","inputToStop")
     check(all(type(row.get(k))==int and row[k]>=0 for k in nums),"BAD_USAGE")
-    return {**{k:row[k] for k in nums},"stage":stage,"earlyWarning":row.get("earlyWarning") is True,
+    if 'retry' in row:check(valid_retry(row['retry']),'BAD_RETRY')
+    return {**({'retry':row['retry']} if 'retry' in row else {}),**{k:row[k] for k in nums},"stage":stage,"earlyWarning":row.get("earlyWarning") is True,
             "usageHealthy":row.get("usageHealthy") is True}
 
 def execute(data,cfg,smoke,progress=None):
@@ -495,13 +531,16 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
                 return
             ref=dict(repo=state.name,batch=batch.name,slot=slot)
             result=execute(package,dict(cfg,_ref=ref),smoke,
-                           lambda m:update(i,budget=m,calls=m["calls"],peak=m["peak"]))
+                           lambda m:update(i,budget=m,calls=m["calls"],peak=m["peak"],**({"retry":m["retry"]} if "retry" in m else {})))
             calls=result.get("calls",0)
             check(type(calls)==int and calls>=0,"BAD_USAGE")
             if result.get('providerFailure') is not None:
                 check(valid_failure(result['providerFailure']),'BAD_PROVIDER_FAILURE')
                 update(i,providerFailure=result['providerFailure'])
                 result['error']=result.get('error') or result['providerFailure']['code']
+            if result.get('retry') is not None:
+                check(valid_retry(result['retry']),'BAD_RETRY')
+                update(i,retry=result['retry'])
             meter=None
             if result.get("budget"):
                 meter=safe_meter(result["budget"])
@@ -673,9 +712,6 @@ def records(repo,state,args,cfg=None):
         check(item['state']=='blocked' or item.get('short'),'REPAIR_NOT_NEEDED')
         check(retention.seal_path(HOME,ref).is_file(),'NO_SEALED_SESSION')
         meter=item.get('budget') or {}
-        check(not (item.get('providerFailure') or {}).get('code')=='UPSTREAM_CREDENTIAL_REJECTED'
-              and item.get('error')!='UPSTREAM_CREDENTIAL_REJECTED'
-              and item.get('workerError')!='UPSTREAM_CREDENTIAL_REJECTED','REPAIR_CREDENTIAL_REVIEW')
         check(item.get('error') not in ('RATE_LIMIT','AUTH_DENIED','RULES_CHANGED','SENSITIVE_HANDOFF','SENSITIVE_PATCH','OUTSIDE_OWNERSHIP')
               and type(ref['calls']) is int and 0<ref['calls']<86 and type(ref['peak']) is int and 0<ref['peak']<225000
               and meter.get('calls')==ref['calls'] and meter.get('peak')==ref['peak']
@@ -721,7 +757,7 @@ def records(repo,state,args,cfg=None):
                 "baseChanged":head(repo)!=report["base"],"parent":report.get("parent"),
                 "remaining":report.get("remaining",0),"dependencies":report.get("dependencies",[]),
                 "currentItems":report.get("currentItems"),"originBatch":report.get("originBatch",key),
-                "evidence":[{k:t.get(k) for k in ("state","error","workerError","providerFailure","handoffFindings","patchFindings","budget","changed","patch","handoffExists","short","acceptance","files","sessionRecorded","sealedAt")} for t in report["tasks"]]}
+                "evidence":[{k:t.get(k) for k in ("state","error","workerError","providerFailure","retry","handoffFindings","patchFindings","budget","changed","patch","handoffExists","short","acceptance","files","sessionRecorded","sealedAt")} for t in report["tasks"]]}
     check(action in ("apply","verify"),"UNEXPECTED_ACTION")
     check(not report.get("applied") and report.get("pendingReview"),"UNSETTLED")
     check((batch/"read.json").exists() and read(batch/"read.json")==args.receipt==proof,"READ_HANDOFF")

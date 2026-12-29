@@ -151,46 +151,90 @@ def process(root,resume=None):
             args+=['resume',sid]
             instruction='这是原会话的紧急修复。核对已有成果，继续处理未完成项，保持独占范围并更新五节交接。\n'+instruction
         args+=['-']
-        with tempfile.TemporaryFile() as prompt, tempfile.TemporaryFile() as log:
-            prompt.write(instruction.encode())
-            prompt.seek(0)
-            terminal_start=terminal_checkpoint(home)
-            proc=sp.Popen(args,env=child,stdin=prompt,stdout=sp.DEVNULL,stderr=log,
-                          start_new_session=os.name!="nt")
-            deadline=time.monotonic()+2100
-            stamp=stage=None
-            try:
-                while proc.poll() is None:
-                    stage=meter.poll()
-                    if not sid:announce()
-                    current=stage,meter.calls,len(meter.pending)
-                    if current!=stamp:
-                        print(json.dumps(meter.receipt(stage)),flush=True)
-                        stamp=current
-                    if stage in ('stop','invalid') or time.monotonic()>deadline:
-                        error=meter.timeout or {'stop':'BUDGET_STOP','invalid':'TELEMETRY_UNAVAILABLE'}.get(stage,'WORKER_TIMEOUT')
-                        break
-                    time.sleep(0.5)
-            finally:
-                if proc.poll() is None:
-                    if os.name=="nt":
-                        sp.run(["taskkill.exe","/PID",str(proc.pid),"/T","/F"],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
-                    else:
-                        import signal
-                        try: os.killpg(proc.pid,signal.SIGKILL)
-                        except ProcessLookupError: pass
-                    proc.wait(timeout=10)
-            final_stage=final_budget(meter,stage)
-            if final_stage=="stop":error="BUDGET_STOP"
-            elif meter.pending or meter.unmatched:error=error or "TOOL_RESULT_PENDING"
-            elif final_stage=="invalid":error=error or "TELEMETRY_UNAVAILABLE"
-            announce()
-            if not sid:error=error or "SESSION_ID_MISSING"
-            if digest()!=proof:error="RULES_CHANGED"
-            if resume and meter.calls<=resume['calls']:error=error or 'NO_NEW_USAGE'
-            log.seek(max(0,log.tell()-65536))
-            provider_failure=terminal_error(home,terminal_start) or classify_stderr(log.read())
-            error=execution_error(error,provider_failure,proc.returncode)
+        retry=RetryPolicy()
+        deadline=time.monotonic()+2100
+        exitcode=1
+        while True:
+            current=meter.poll()
+            if digest()!=proof or current in ('invalid','stop') or time.monotonic()>deadline:
+                error='RULES_CHANGED' if digest()!=proof else ('BUDGET_STOP' if current=='stop' else
+                      meter.timeout or ('WORKER_TIMEOUT' if time.monotonic()>deadline else 'TELEMETRY_UNAVAILABLE'))
+                final_stage=final_budget(meter,current)
+                break
+            with tempfile.TemporaryFile() as prompt, tempfile.TemporaryFile() as log:
+                prompt.write(instruction.encode())
+                prompt.seek(0)
+                terminal_start=terminal_checkpoint(home)
+                calls_before=meter.calls
+                try:
+                    proc=sp.Popen(args,env=child,stdin=prompt,stdout=sp.DEVNULL,stderr=log,
+                                  start_new_session=os.name!="nt")
+                except OSError:
+                    error='CODEX_START_FAILED'
+                    final_stage=final_budget(meter,None)
+                    break
+                if retry.row['state']=='waiting':retry.started()
+                stamp=stage=None
+                try:
+                    while proc.poll() is None:
+                        stage=meter.poll()
+                        if not sid:announce()
+                        current=stage,meter.calls,len(meter.pending)
+                        if current!=stamp:
+                            print(json.dumps(dict(meter.receipt(stage),retry=retry.snapshot())),flush=True)
+                            stamp=current
+                        if stage in ('stop','invalid') or time.monotonic()>deadline:
+                            error=meter.timeout or {'stop':'BUDGET_STOP','invalid':'TELEMETRY_UNAVAILABLE'}.get(stage,'WORKER_TIMEOUT')
+                            break
+                        time.sleep(0.5)
+                finally:
+                    if proc.poll() is None:
+                        if os.name=="nt":
+                            sp.run(["taskkill.exe","/PID",str(proc.pid),"/T","/F"],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+                        else:
+                            import signal
+                            try: os.killpg(proc.pid,signal.SIGKILL)
+                            except ProcessLookupError: pass
+                        proc.wait(timeout=10)
+                exitcode=proc.returncode
+                final_stage=final_budget(meter,stage)
+                announce()
+                if not sid:error=error or "SESSION_ID_MISSING"
+                if digest()!=proof:error="RULES_CHANGED"
+                log.seek(max(0,log.tell()-65536))
+                tail=log.read()
+                provider_failure=terminal_error(home,terminal_start) or classify_stderr(tail)
+            # Local integrity, budget and incomplete-tool stops never restart a CLI.
+            healthy=meter.poll() not in ('invalid','stop') and not (meter.partial or meter.pending or meter.unmatched)
+            if not exitcode and not provider_failure and meter.calls<=calls_before:
+                error='NO_NEW_USAGE'
+            if (not exitcode and not provider_failure) or error or not healthy:
+                break
+            reason=provider_failure['code'] if provider_failure else 'CODEX_EXIT_'+str(abs(exitcode))
+            if not retry.failure(reason,(provider_failure or {}).get('status'),retry_after(tail)):
+                break
+            print(json.dumps(dict(meter.receipt(meter.read()),retry=retry.snapshot())),flush=True)
+            while time.time()*1000 < retry.row['nextRetryAt']:
+                if digest()!=proof:
+                    error='RULES_CHANGED';break
+                if time.monotonic()>deadline:
+                    error='WORKER_TIMEOUT';break
+                if meter.poll() in ('invalid','stop'):
+                    error=meter.timeout or 'TELEMETRY_UNAVAILABLE';break
+                time.sleep(0.25)
+            if error:break
+            args=[cli,'exec','-c','features.multi_agent=false','--dangerously-bypass-hook-trust',
+                  '--effort',effort,'--sandbox',task['sandbox'],'resume',sid,'-']
+            instruction='继续原任务。先核对原会话已完成的工作和工具结果，避免重复操作，补齐未完成审查及五节交接。\n'+task['prompt']
+        if final_stage=="stop":error="BUDGET_STOP"
+        elif meter.pending or meter.unmatched:error=error or "TOOL_RESULT_PENDING"
+        elif final_stage=="invalid":
+            error=error or ('CODEX_EXIT_'+str(abs(exitcode)) if exitcode and not provider_failure and not meter.calls
+                            and not (meter.partial or meter.pending or meter.unmatched) else 'TELEMETRY_UNAVAILABLE')
+        if resume and meter.calls<=resume['calls']:error=error or 'NO_NEW_USAGE'
+        error=execution_error(error,provider_failure,exitcode)
+        retry.finish(not error)
+        print(json.dumps(dict(meter.receipt(final_stage),retry=retry.snapshot())),flush=True)
     body=""
     if note.is_file() and not note.is_symlink() and note.stat().st_nlink==1 and note.stat().st_size<=32768:
         try:body=note.read_text(encoding="utf8")
@@ -204,7 +248,7 @@ def process(root,resume=None):
     diff=git("diff","--cached","--binary","--no-ext-diff","--no-textconv","--no-renames",base,"--")
     check(len(diff)<=4*1024*1024,"PATCH_TOO_LARGE")
     return dict(version=version,budget=meter.receipt('offline' if task['smoke'] else final_stage),calls=meter.calls,peak=meter.peak,error=error,providerFailure=provider_failure,body=body,
-                patch=base64.b64encode(diff).decode())
+                patch=base64.b64encode(diff).decode(),retry=retry.snapshot() if not task["smoke"] else None)
 
 if __name__=="__main__":
     try:

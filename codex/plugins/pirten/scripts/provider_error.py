@@ -4,6 +4,132 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
+
+RETRY_LIMIT = 5
+RETRY_STATES = {'running', 'waiting', 'retrying', 'succeeded', 'recovered', 'exhausted', 'stopped'}
+
+
+def valid_retry(row):
+    return (isinstance(row, dict)
+            and set(row) == {'attempts', 'limit', 'state', 'error', 'status', 'nextRetryAt'}
+            and type(row['attempts']) is int and 0 <= row['attempts'] <= RETRY_LIMIT
+            and type(row['limit']) is int and row['limit'] == RETRY_LIMIT
+            and isinstance(row['state'], str) and row['state'] in RETRY_STATES
+            and (row['error'] is None or isinstance(row['error'], str)
+                 and (row['error'] in CODES | {'NO_NEW_USAGE'} or re.fullmatch(r'HTTP_[45][0-9]{2}|CODEX_EXIT_(?:[0-9]{1,3}|UNKNOWN)', row['error']) is not None))
+            and (row['status'] is None or type(row['status']) is int and 400 <= row['status'] <= 599)
+            and type(row['nextRetryAt']) is int and 0 <= row['nextRetryAt'] <= 8640000000000000)
+
+
+class RetryPolicy:
+    """One shared retry budget. Count a retry only after its process starts."""
+    def __init__(self):
+        self.row = dict(attempts=0, limit=RETRY_LIMIT, state='running',
+                        error=None, status=None, nextRetryAt=0)
+
+    def failure(self, code, status=None, retry_after=None):
+        if not isinstance(code, str) or not re.fullmatch(r'[A-Z][A-Z_0-9]{1,63}', code):
+            code = 'CODEX_EXIT_UNKNOWN'
+        self.row.update(error=code, status=status if type(status) is int and 400 <= status <= 599 else None)
+        if self.row['attempts'] >= RETRY_LIMIT:
+            self.row.update(state='exhausted', nextRetryAt=0)
+            return False
+        delay = 2 ** self.row['attempts']
+        if type(retry_after) is int and retry_after >= 0:
+            delay = max(delay, retry_after)
+        self.row.update(state='waiting', nextRetryAt=int(time.time()*1000)+delay*1000)
+        return True
+
+    def started(self):
+        if self.row['state'] != 'waiting' or self.row['attempts'] >= RETRY_LIMIT:
+            raise ValueError('RETRY_STATE')
+        self.row.update(attempts=self.row['attempts']+1, state='retrying', nextRetryAt=0)
+
+    def finish(self, success):
+        self.row.update(state=('recovered' if self.row['attempts'] else 'succeeded') if success
+                        else ('exhausted' if self.row['state']=='exhausted' else 'stopped'), nextRetryAt=0)
+
+    def snapshot(self):
+        return dict(self.row)
+
+
+def retry_after(tail):
+    """Read a bounded numeric server delay without exposing the error text."""
+    found = re.findall(rb'retry[-_ ]after[\"\']?\s*[:=]\s*[\"\']?(\d{1,8})\b', tail[-262144:].lower())
+    return int(found[-1]) if found else None
+
+
+def resume_identity(home, work):
+    try:
+        path = ledger_file(home)
+        if path is None:
+            return None
+        with path.open('rb') as stream:
+            line = stream.readline(262145)
+        if len(line) > 262144 or not line.endswith(b'\n'):
+            return None
+        row = json.loads(line)
+        meta = row.get('payload') or {}
+        sid = meta.get('id')
+        if (row.get('type') == 'session_meta' and meta.get('cwd') == str(work)
+                and isinstance(sid, str) and re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', sid)
+                and path.name.endswith('-'+sid+'.jsonl')):
+            return sid
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def resume_command(command, sid):
+    # Retain the original execution flags and output path, with one explicit session.
+    before, after = [], []
+    target = before
+    for value in command[2:]:
+        if value == 'resume':
+            target = after
+        elif value not in ('--no-subagents', '--trust', '-', sid):
+            target.append(value)
+    return [*command[:2], '-c', 'features.multi_agent=false', '--dangerously-bypass-hook-trust',
+            *before, 'resume', *after, sid, '-']
+
+
+def read_retry(path):
+    try:
+        path = Path(path)
+        if path.resolve() != path:
+            return None
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(path, flags), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 4096:
+                return None
+            row = json.loads(stream.read(4097))
+        return row if valid_retry(row) else None
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None
+
+
+def rules_fingerprint(paths):
+    import hashlib
+    digest = hashlib.sha256()
+    try:
+        for path in paths:
+            path = Path(path)
+            if path.resolve() != path:
+                return None
+            flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+            with os.fdopen(os.open(path, flags), 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 1048576:
+                    return None
+                body = stream.read(1048577)
+                if len(body) != info.st_size:
+                    return None
+            digest.update(hashlib.sha256(body).digest())
+        return digest.digest()
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None
 
 LIMIT = 262144
 CODES = {'UPSTREAM_CREDENTIAL_REJECTED', 'RATE_LIMIT', 'AUTH_DENIED', 'STREAM_DECODE',

@@ -192,24 +192,22 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual((parent['batch'], parent['callsBefore']), (key, 3))
         self.assertEqual([job['files'] for job in plan['tasks']], [['archive.py']])
         self.assertEqual(p.read(batch/'status.json'), report)
-        # Explicit policy rejection must stop before a container or seal is used.
-        before_commands=list(self.commands)
-        for field,value in [('error','UPSTREAM_CREDENTIAL_REJECTED'),
-                            ('workerError','UPSTREAM_CREDENTIAL_REJECTED'),
-                            ('providerFailure',dict(code='UPSTREAM_CREDENTIAL_REJECTED',status=400,
-                                                    source='task_complete',retryable=False))]:
-            old=dict(task)
-            task[field]=value
-            report['tasks'][-1]=task
-            p.write(batch/'status.json',report)
-            args.receipt=p.records(self.home,state,Namespace(action='handoff',batch=key))['receipt']
-            with self.assertRaisesRegex(ValueError,'REPAIR_CREDENTIAL_REVIEW'):
-                p.records(self.home,state,args,cfg)
-            self.assertEqual(self.commands,before_commands)
-            self.assertNotIn('usedBy',r.read(self.record))
-            run.assert_called_once()
-            task.clear()
-            task.update(old)
+        # A manual emergency still requires a fresh receipt and the same sealed scope.
+        rejected = 'UPSTREAM_CREDENTIAL_REJECTED'
+        failure = dict(code=rejected, status=400, source='task_complete', retryable=False)
+        for field, value in [('error', rejected), ('workerError', rejected), ('providerFailure', failure)]:
+            with self.subTest(field=field), patch.object(p, 'run') as emergency:
+                report['tasks'][-1] = {**task, field: value}
+                p.write(batch/'status.json', report)
+                with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+                    p.records(self.home, state, args, cfg)
+                args.receipt = p.records(self.home, state, Namespace(action='handoff', batch=key))['receipt']
+                emergency.assert_not_called()
+                p.records(self.home, state, args, cfg)
+                emergency.assert_called_once_with(self.home, state, config, plan, False, parent)
+                self.assertEqual(config['_resume'], dict(self.ref, calls=3, peak=9424))
+                self.assertEqual(r.read(self.record), self.seal)
+        report['tasks'][-1] = task
         p.write(batch/'status.json',report)
         args.receipt=p.records(self.home,state,Namespace(action='handoff',batch=key))['receipt']
         child_key = 'run-'+'8'*32

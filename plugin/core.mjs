@@ -89,7 +89,7 @@ export async function probe(projectName,key='',base='',slots=[],cid,capture=fals
  const child=run('docker.exe',['exec','-i',target,'python3','-',projectName,branchFor(projectName),key,base,...slots,...(capture?['--handoff']:[])],{windowsHide:true,timeout:45000,maxBuffer:2e6})
  child.child.stdin.on('error',()=>{})
  const source=file=>fs.readFileSync(new URL(file,import.meta.url),'utf8')
- child.child.stdin.end(source('./probe.py').replace('from session_metrics import usage',()=>source('./session_metrics.py')).replace('from provider_error import classify_stderr, terminal_error',()=>source('./provider_error.py')))
+ child.child.stdin.end(source('./probe.py').replace('from session_metrics import usage',()=>source('./session_metrics.py')).replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure',()=>source('./provider_error.py')))
  return JSON.parse((await child).stdout)
 }
 export function bindAccount(scope){

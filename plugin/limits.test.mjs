@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {activeEmergencyCount,switchAccount,updateLimit} from './limits.mjs'
+import {activeEmergencyCount,switchAccount,updateLimit,removeAccount,expireAccounts} from './limits.mjs'
 
 function state(t){
  const dir=fs.mkdtempSync(join(tmpdir(),'pirten-limits-'))
@@ -116,4 +116,55 @@ test('32 active repairs occupy the entire confirmed developer quota',t=>{
  assert.equal(updateLimit({limit:16,rev:2},dir),null)
  assert.equal(updateLimit({limit:32,rev:2},dir).limit,32)
  assert.equal(switchAccount({id:'original',rev:3},dir),null)
+})
+
+test('account deletion requires confirmation and a current revision, and protects built-in accounts',t=>{
+ const dir=state(t),id='p'+'a'.repeat(32)
+ const accounts=[{id:'original',name:'默认',provider:'free',limit:2,confirmed:2},
+  {id,name:'临时账号',provider:'ws',limit:32,confirmed:32,storage:'temporary',expiresAt:Date.now()+60000}]
+ const file=join(dir,'limits.json')
+ fs.writeFileSync(file,JSON.stringify({account:id,rev:4,accounts}))
+ const before=fs.readFileSync(file),erased=[]
+ const erase=a=>erased.push(a.id)
+ for(const input of [{id,rev:4},{id,rev:3,confirm:true},{id:'original',rev:4,confirm:true}]){
+  assert.equal(removeAccount(input,dir,()=>true,erase),null)
+ }
+ assert.deepEqual(fs.readFileSync(file),before);assert.equal(erased.length,0)
+ fs.writeFileSync(join(dir,'seat-0'),'busy')
+ assert.equal(removeAccount({id,rev:4,confirm:true},dir,()=>true,erase),null)
+ fs.unlinkSync(join(dir,'seat-0'))
+ assert.equal(removeAccount({id,rev:4,confirm:true},dir,()=>false,erase),null)
+ assert.throws(()=>removeAccount({id,rev:4,confirm:true},dir,()=>true,()=>{throw Error('erase failed')}),/erase failed/)
+ assert.deepEqual(fs.readFileSync(file),before)
+ const result=removeAccount({id,rev:4,confirm:true},dir,()=>true,erase)
+ assert.equal(result.account,'original');assert.equal(result.rev,5);assert.equal(result.deleted,true)
+ assert.deepEqual(erased,[id])
+})
+test('temporary expiry cleanup preserves permanent credentials and account history metadata',t=>{
+ const dir=state(t),now=1000,a='p'+'a'.repeat(32),b='p'+'b'.repeat(32),c='p'+'c'.repeat(32)
+ const accounts=[{id:a,name:'过期',storage:'temporary',expiresAt:now},
+  {id:b,name:'有效',storage:'temporary',expiresAt:now+1},{id:c,name:'永久',storage:'permanent',expiresAt:0}]
+  .map(x=>({...x,provider:'free',limit:2,confirmed:2}))
+ const file=join(dir,'limits.json')
+ fs.writeFileSync(file,JSON.stringify({account:a,accounts,rev:1}))
+ const original=fs.readFileSync(file),erased=[]
+ assert.equal(expireAccounts(dir,x=>erased.push(x.id),now),1)
+ assert.deepEqual(erased,[a]);assert.deepEqual(fs.readFileSync(file),original)
+})
+
+test('a successful metadata rename is acknowledged without rereading and failed renames leave no staging files',t=>{
+ const dir=state(t),originalRead=fs.readFileSync,originalRename=fs.renameSync
+ let renamed=false
+ try{
+  fs.renameSync=(...args)=>{const value=originalRename(...args);renamed=true;return value}
+  fs.readFileSync=(...args)=>{if(renamed&&String(args[0]).endsWith('limits.json'))throw Error('late read failure');return originalRead(...args)}
+  assert.equal(updateLimit({limit:1,rev:0},dir).rev,1)
+ }finally{fs.readFileSync=originalRead;fs.renameSync=originalRename}
+ const before=fs.readFileSync(join(dir,'limits.json'))
+ try{
+  fs.renameSync=()=>{throw Error('rename failure')}
+  assert.throws(()=>updateLimit({limit:2,rev:1},dir),/rename failure/)
+ }finally{fs.renameSync=originalRename}
+ assert.deepEqual(fs.readFileSync(join(dir,'limits.json')),before)
+ assert.ok(!fs.readdirSync(dir).some(n=>n.endsWith('.tmp')))
 })

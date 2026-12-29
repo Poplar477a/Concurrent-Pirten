@@ -5,6 +5,7 @@ $ProgressPreference='SilentlyContinue'
 try {
  $data=ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
  $base=Join-Path $HOME '.dsh/state/pirten'
+ New-Item -ItemType Directory -Path $base -Force | Out-Null
  $key=$data.key
  $actor=$data.actor
  if($key -cnotmatch '^[A-Za-z0-9._-]{12,512}$' -or $actor -cnotmatch '^[A-Za-z0-9._+ /=-]{0,4096}$'){throw 'format'}

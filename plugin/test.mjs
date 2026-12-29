@@ -241,6 +241,7 @@ function slotFixture(kind){
     'printf %s fixture >"$home/skills/session-handoff/SKILL.md"',
     'printf %s fixture >"$tmp/assignment.txt"',
     "printf %s "+quote(Buffer.from(fs.readFileSync(new URL('./budget.py',import.meta.url))).toString('base64'))+" | base64 -d >\"$tmp/budget.py\"",
+    "printf %s "+quote(Buffer.from(fs.readFileSync(new URL('./provider_error.py',import.meta.url))).toString('base64'))+" | base64 -d >\"$tmp/provider_error.py\"",
     `python3 -I -B -c 'import runpy,sys,pathlib;print(runpy.run_path(sys.argv[1])["hooks"](pathlib.Path(sys.argv[1]).parent),end="")' "$tmp/budget.py" >"$home/hooks.json"`,
     shellFile('/mockbin/codex',lines),
     shellFile('/tmp/offline-in-scratch',['#!/bin/sh','cd "$TMPDIR/scratch" || exit 44','exec "$@"']),
@@ -408,7 +409,7 @@ test('resume launcher reads its own exit status, not the first pass receipt',asy
 })
 
 test('isolated worktree reads only the terminal per-slot regular handoff, never a shared or linked file',async()=>{
- const source=fs.readFileSync(new URL('./probe.py',import.meta.url),'utf8').replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error','').split('def main():')[0]
+ const source=fs.readFileSync(new URL('./probe.py',import.meta.url),'utf8').replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure','').split('def main():')[0]
  await dockerShell('python3 -I -B -',source+String.raw`
 import tempfile,os
 with tempfile.TemporaryDirectory() as d:
@@ -450,7 +451,7 @@ test('real CLI receives both worker instructions and writes missing handoff on o
  w.tasks[0].slot='task1'
  const t=compile(w)[0]
  const source=name=>fs.readFileSync(new URL(name,import.meta.url),'utf8').replaceAll('\r\n','\n')
- const data={...location('a'.repeat(64),t.slot),...workerRules(t.slot),...t,project:w.project,provider:'free',probe:source('probe.py').split('def main():')[0].replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error',''),prepare:source('prepare.py'),budget:source('budget.py'),contentSafety:source('content_safety.py'),runner:source('slot.sh')}
+ const data={...location('a'.repeat(64),t.slot),...workerRules(t.slot),...t,project:w.project,provider:'free',probe:source('probe.py').split('def main():')[0].replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure',''),prepare:source('prepare.py'),budget:source('budget.py'),contentSafety:source('content_safety.py'),providerError:source('provider_error.py'),runner:source('slot.sh')}
  const result=await dockerShell('python3 -I -B -c '+quote(source('verify-worker.py')),JSON.stringify(data),{timeout:65000,pids:512})
  const row=JSON.parse(result.stdout)
  assert.equal(row.rulesHash,data.rulesHash)

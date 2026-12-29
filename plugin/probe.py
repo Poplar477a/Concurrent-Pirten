@@ -1,7 +1,7 @@
 import sys, json, subprocess, hashlib, re
 from pathlib import Path
 from session_metrics import usage
-from provider_error import classify_stderr, terminal_error
+from provider_error import classify_stderr, terminal_error, read_retry, valid_failure
 
 def git(root,*args):
     return subprocess.check_output(["git","--no-optional-locks","-C",str(root),*args],
@@ -164,6 +164,8 @@ def main():
                         ctx=event["payload"]
                         row["pirtenModelMatched"]=row.get("pirtenModelMatched", True) and ctx.get("model")=="gpt-6.3-astra"
                         row["highEffort"]=row.get("highEffort", True) and ctx.get("effort")=="high"
+            retry=read_retry(Path("/tmp")/("wt-"+key+"-"+slot)/"retry.json")
+            if retry is not None:row["retry"]=retry
             row["running"]=False
             for proc in Path('/proc').glob('[0-9]*/comm'):
                 try:
@@ -189,12 +191,20 @@ def main():
                 if marker.is_file() and not marker.is_symlink() and marker.stat().st_size<18:
                     value=marker.read_text().strip()
                     if value.isdigit(): row[stamp+"Ms"]=int(value)
-            if err.is_file() and not err.is_symlink():
+            recovered=retry and retry['state'] in ('succeeded','recovered')
+            if retry and not recovered:
+                failure=dict(code=retry['error'],status=retry['status'],source='stderr',retryable=False)
+                if valid_failure(failure):
+                    row['providerFailure']=failure
+                    if failure['status']:row['providerDenied']=failure['status']
+                    stream={'STREAM_DECODE':'DECODE','STREAM_SEND':'SEND','STREAM_DISCONNECTED':'DISCONNECTED'}.get(failure['code'])
+                    if stream:row['streamFailure']=stream
+            if not retry and err.is_file() and not err.is_symlink():
                 with err.open("rb") as log:
                     log.seek(max(0,err.stat().st_size-131072))
                     for line in log.read().splitlines():classify_error(line,row)
-            terminal=terminal_error(home/(key+'-'+slot))
-            if terminal and (row.get('providerFailure') or {}).get('code') not in ('RATE_LIMIT','AUTH_DENIED'):
+            terminal=None if recovered else terminal_error(home/(key+'-'+slot))
+            if terminal and (retry or (row.get('providerFailure') or {}).get('code') not in ('RATE_LIMIT','AUTH_DENIED')):
                 row['providerFailure']=terminal
                 if terminal.get('status'):row['providerDenied']=terminal['status']
             row["gitVerified"]=False

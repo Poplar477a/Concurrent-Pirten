@@ -1,8 +1,9 @@
 import http from 'node:http'
 import fs from 'node:fs'
 
-const POST_PATHS=['/limit','/account-import','/account-switch','/transport-release','/operator-pause','/remedy','/emergency']
+const POST_PATHS=['/limit','/account-import','/account-persist','/account-delete','/account-switch','/transport-release','/operator-pause','/remedy','/emergency','/workspace-export']
 const EXTERNAL_POST=['/remedy','/operator-pause','/emergency']
+const STATIC_FILES=new Map([['/','./dashboard.html'],['/view.js','./view.js'],['/error-view.mjs','./error-view.mjs']])
 
 export function servePanel({data,health,post,version,external=false,codexAccounts=false,port=18732,listen=true,
  maxConcurrent,maxStreams,onListen,collectEmergencies}){
@@ -57,7 +58,7 @@ export function servePanel({data,health,post,version,external=false,codexAccount
     res.once('finish',release)
     res.once('close',release)
     res.once('error',release)
-    if(codexAccounts&&req.method==='POST'&&!['/account-import','/account-switch','/limit','/operator-pause'].includes(req.url))return end(403)
+    if(codexAccounts&&req.method==='POST'&&!['/account-import','/account-persist','/account-delete','/account-switch','/limit','/operator-pause','/workspace-export'].includes(req.url))return end(403)
     if(external&&req.method==='POST'&&!EXTERNAL_POST.includes(req.url))return end(403)
     if(req.method==='POST'&&POST_PATHS.includes(req.url)){
       const max=req.url==='/account-import'?262144:req.url==='/emergency'?65536:req.url==='/remedy'?512:256
@@ -79,9 +80,14 @@ export function servePanel({data,health,post,version,external=false,codexAccount
         if(req.url==='/limit'&&typeof input.account!=='string')return end(409,'{}')
         next=await post(req.url,input)
       }catch(error){
+        if(req.url==='/workspace-export'){
+          const code=/^EXPORT_[A-Z_]+$/.test(error.message)?error.message:'EXPORT_FAILED'
+          res.setHeader('Content-Type','application/json')
+          return end(400,JSON.stringify({ok:false,code}))
+        }
         if(codexAccounts&&req.url==='/account-import'){
           const code=new Map([
-            ['dpapi unavailable','DPAPI'],['invalid','INVALID_FIELDS'],['unsupported endpoint','UNSUPPORTED_ENDPOINT'],
+            ['credential store unavailable','VAULT'],['dpapi unavailable','DPAPI'],['invalid','INVALID_FIELDS'],['unsupported endpoint','UNSUPPORTED_ENDPOINT'],
             ['unexpected actor','INVALID_SCRIPT'],['invalid profile','INVALID_SCRIPT'],['format','INVALID_SCRIPT'],
             ['nonliteral assignment','INVALID_SCRIPT'],['duplicate name','DUPLICATE_NAME'],['stale revision','STALE'],
             ['profile limit','PROFILE_LIMIT'],['keyring unavailable','KEYRING'],['invalid keyring response','KEYRING']
@@ -93,6 +99,22 @@ export function servePanel({data,health,post,version,external=false,codexAccount
       }
       res.setHeader('Content-Type','application/json')
       if(!next)return end(409,'{}')
+      if(req.url==='/workspace-export'&&next.download){
+        const {file,name,size,sha256}=next.download
+        const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0)|(fs.constants.O_NONBLOCK??0))
+        const info=fs.fstatSync(fd)
+        if(!info.isFile()||info.nlink!==1||info.size!==size){fs.closeSync(fd);return end(409)}
+        res.setHeader('Content-Type','application/gzip')
+        res.setHeader('Content-Disposition','attachment; filename="'+name+'"')
+        res.setHeader('Content-Length',size)
+        res.setHeader('X-Pirten-SHA256',sha256)
+        res.writeHead(200)
+        const stream=fs.createReadStream(null,{fd,autoClose:true})
+        stream.once('error',()=>res.destroy())
+        res.once('close',()=>stream.destroy())
+        stream.pipe(res)
+        return
+      }
       void publish()
       return end(200,JSON.stringify(next))
     }
@@ -110,10 +132,11 @@ export function servePanel({data,health,post,version,external=false,codexAccount
       void publish()
       return
     }
-    if(req.url==='/'||req.url==='/view.js'){
+    const file=STATIC_FILES.get(req.url)
+    if(file){
       const js=req.url!=='/'
       res.setHeader('Content-Type',js?'text/javascript; charset=utf-8':'text/html; charset=utf-8')
-      const content=fs.readFileSync(new URL(js?'./view.js':'./dashboard.html',import.meta.url),'utf8')
+      const content=fs.readFileSync(new URL(file,import.meta.url),'utf8')
       return end(200,codexAccounts&&!js?content.replace('<main>','<main class="codex-accounts">').replace('Windows · DeepSeek Harness','Codex CLI-Web'):content)
     }
     if(req.headers['x-pirten-view']!=='1')return end(403)

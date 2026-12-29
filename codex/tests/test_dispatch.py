@@ -1,4 +1,4 @@
-import unittest, tempfile, sys, base64, tomllib, os
+import unittest, tempfile, sys, base64, tomllib, os, json
 from unittest.mock import patch
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
@@ -599,6 +599,43 @@ class WebAccount(unittest.TestCase):
         self.cmd.side_effect=ValueError('not found')
         with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_EXPIRED'):self.select('ws')
         with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_EXPIRED'):p.environment(False,'123','ws')
+    @unittest.skipUnless(sys.platform=='linux','Linux permanent credential store')
+    def test_permanent_account_loads_at_worker_start_without_kernel_keyring(self):
+        self.select('ws')
+        doc=p.read(self.path)
+        doc['accounts'][0].update(storage='permanent',expiresAt=0)
+        p.write(self.path,doc)
+        vault=self.path.parent/(self.account+'.vault')
+        vault.write_bytes(b'fixture ciphertext')
+        self.cmd.reset_mock()
+        cfg=p.web_profile(self.cfg)
+        self.cmd.assert_not_called()
+        self.assertNotIn('webSerial',cfg)
+        record=dict(account=self.account,provider='ws',key='fixture_key_12',actor='fixture actor')
+        self.cmd.return_value=json.dumps(record).encode()
+        env=p.environment(False,None,'ws',self.account)
+        self.assertEqual(env['PIRTEN_API_KEY'],'fixture_key_12')
+        self.assertEqual(env['PIRTEN_ACTOR'],'fixture actor')
+        self.assertEqual(self.cmd.call_args.args[0][0],'node')
+        self.assertFalse(any('fixture_key_12' in str(x) for x in self.cmd.call_args.args[0]))
+        self.cmd.side_effect=ValueError('not found')
+        with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_EXPIRED'):
+            p.environment(False,None,'ws',self.account)
+
+    def test_temporary_expiry_is_checked_before_loading_credentials(self):
+        self.select('ws')
+        doc=p.read(self.path)
+        doc['accounts'][0].update(storage='temporary',expiresAt=1)
+        p.write(self.path,doc)
+        self.cmd.reset_mock()
+        with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_EXPIRED'):p.web_profile(self.cfg)
+        with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_EXPIRED'):
+            p.environment(False,None,'ws',self.account)
+        self.cmd.assert_not_called()
+        doc['accounts'][0].update(storage='permanent',expiresAt=1)
+        p.write(self.path,doc)
+        with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_INVALID'):p.web_profile(self.cfg)
+
     def test_windows_account_dispatch_is_explicit_and_never_falls_back(self):
         import web_vault
         with patch.object(sys,'platform','win32'), patch.object(web_vault,'present',return_value=True) as present, \

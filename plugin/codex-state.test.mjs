@@ -67,6 +67,45 @@ test('lists, slot text and verified handoffs stay scoped to one account and batc
  assert.equal(view(handoff+'task1',account),null)
 })
 
+test('a live retry and a final provider failure are projected without raw worker data',t=>{
+ const {add,view}=fixture(t)
+ const retry={attempts:0,limit:5,state:'waiting',error:'RATE_LIMIT',status:429,nextRetryAt:1700000000000}
+ const providerFailure={code:'UPSTREAM_CREDENTIAL_REJECTED',status:400,source:'task_complete',retryable:false}
+ add(1,{latest:true,webPid:process.pid,tasks:[
+   {state:'running',retry,budget:{retry,message:'REDACTED'}},
+   {state:'blocked',error:providerFailure.code,providerFailure,workerError:'REDACTED',details:'REDACTED'},
+   {state:'review',retry:{...retry,state:'recovered',attempts:1,nextRetryAt:0}},
+   {state:'review',budget:{retry}}
+ ]})
+ const {rows}=view('/batch/'+id(1),account)
+ assert.deepEqual(rows[0].retry,retry)
+ assert.equal(rows[0].running,true)
+ assert.deepEqual(rows[1].providerFailure,providerFailure)
+ assert.equal(rows[1].error,providerFailure.code)
+ assert.deepEqual(rows[2].retry,{...retry,state:'recovered',attempts:1,nextRetryAt:0})
+ assert.equal(rows[3].retry,null)
+ assert.equal(rows[3].providerFailure,null)
+ assert.doesNotMatch(JSON.stringify(rows),/REDACTED/)
+})
+
+test('invalid nested metadata is discarded independently without hiding the batch',t=>{
+ const {add,view}=fixture(t)
+ const retry={attempts:5,limit:5,state:'exhausted',error:'HTTP_503',status:503,nextRetryAt:0}
+ const providerFailure={code:'HTTP_503',status:503,source:'stderr',retryable:false}
+ add(1,{tasks:[
+   {state:'blocked',retry:{...retry,message:'REDACTED'},providerFailure,error:'REDACTED'},
+   {state:'blocked',retry,providerFailure:{...providerFailure,details:'REDACTED'},error:['HTTP_503']},
+   {state:'blocked',retry:{...retry,attempts:'5'},providerFailure:{...providerFailure,source:'REDACTED'}},
+   {state:'blocked',retry:{...retry,error:'REDACTED'},providerFailure:{...providerFailure,code:'REDACTED'}},
+   {state:'blocked',retry:{...retry,status:'503'},providerFailure:{...providerFailure,retryable:true}}
+ ]})
+ const {rows}=view('/batch/'+id(1),account)
+ assert.deepEqual(rows.map(r=>r.retry),[null,retry,null,{...retry,error:'UNKNOWN'},null])
+ assert.deepEqual(rows.map(r=>r.providerFailure),[providerFailure,null,null,null,null])
+ assert.equal(rows[1].error,null)
+ assert.doesNotMatch(JSON.stringify(rows),/REDACTED/)
+})
+
 test('only a live latest report counts and stale running or queued slots become unknown',t=>{
  const {add,view}=fixture(t)
  const tasks=[{state:'running'},{state:'queued'},{state:'blocked',calls:3}]

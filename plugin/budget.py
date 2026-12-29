@@ -246,11 +246,29 @@ def run(home,tmp,cmd):
         return 44
     if (home/'hooks.json').read_text()!=hooks(tmp):return 44
     if cmd[:2]!=['codex','exec']:return 44
+    import tempfile
+    namespace={'__name__':'pirten_provider_error'}
+    helper=Path(__file__).resolve().with_name('provider_error.py')
+    exec(compile(helper.read_bytes(),str(helper),'exec'),namespace)
+    RetryPolicy=namespace['RetryPolicy']
     m=Meter(home)
-    last=None
-    p=sp.Popen(cmd[:2]+['--dangerously-bypass-hook-trust']+cmd[2:],start_new_session=True)
+    retry=RetryPolicy()
+    pinned=[home/'config.toml',home/'hooks.json',Path(__file__).resolve(),helper,
+            home/'AGENTS.md',home/'skills/session-handoff/SKILL.md',tmp/'assignment.txt',tmp/'content_safety.py']
+    proof=namespace['rules_fingerprint'](pinned)
+    p=None
+    cancelled=False
+    def publish():
+        target=tmp/'retry.json'
+        staging=target.with_suffix('.'+str(os.getpid())+'.tmp')
+        try:
+            with staging.open('x',encoding='utf8') as out:json.dump(retry.snapshot(),out)
+            staging.replace(target)
+        finally:staging.unlink(missing_ok=True)
     def halt(*_):
-        if p.poll() is None:
+        nonlocal cancelled
+        cancelled=True
+        if p is not None and p.poll() is None:
             try:os.killpg(p.pid,signal.SIGINT)
             except ProcessLookupError:pass
             try:p.wait(timeout=8)
@@ -258,25 +276,79 @@ def run(home,tmp,cmd):
                 try:os.killpg(p.pid,signal.SIGKILL)
                 except ProcessLookupError:pass
                 p.wait()
-    signal.signal(signal.SIGTERM,halt)
+    previous_handler=signal.signal(signal.SIGTERM,halt)
     try:
-        while p.poll() is None:
-            stage=m.poll()
-            stamp=(stage,m.calls,len(m.pending))
-            if stamp!=last:
+        with tempfile.TemporaryFile() as prompt:
+            source=getattr(sys.stdin,'buffer',sys.stdin)
+            body=source.read(1048577)
+            if isinstance(body,str):body=body.encode()
+            if len(body)>1048576:return 44
+            prompt.write(body)
+            argv=cmd[:2]+['--dangerously-bypass-hook-trust']+cmd[2:]
+            while True:
+                stage=m.poll()
+                if cancelled or stage in ('invalid','stop') or (retry.row['state']=='waiting' and
+                        (proof is None or namespace['rules_fingerprint'](pinned)!=proof)):
+                    retry.finish(False);publish();save(tmp,m,stage)
+                    return 78 if stage=='stop' else 79
+                calls_before=m.calls
+                prompt.seek(0)
+                checkpoint=namespace['terminal_checkpoint'](home)
+                with tempfile.TemporaryFile() as log:
+                    p=sp.Popen(argv,start_new_session=True,stdin=prompt,stderr=log)
+                    if retry.row['state']=='waiting':retry.started()
+                    publish()
+                    last=None
+                    while p.poll() is None:
+                        stage=m.poll()
+                        stamp=(stage,m.calls,len(m.pending))
+                        if stamp!=last:
+                            save(tmp,m,stage)
+                            last=stamp
+                        if cancelled or stage in ('stop','invalid'):
+                            halt()
+                            retry.finish(False);publish()
+                            return 78 if stage=='stop' else 79
+                        time.sleep(0.45)
+                    log.seek(0,2)
+                    log.seek(max(0,log.tell()-262144))
+                    tail=log.read()
+                    sys.stderr.write(tail.decode('utf8','replace'))
+                    failure=namespace['terminal_error'](home,checkpoint) or namespace['classify_stderr'](tail)
+                stage=m.poll(final=True)
                 save(tmp,m,stage)
-                last=stamp
-            if stage in ('stop','invalid'):
-                halt()
-                return 78 if stage=='stop' else 79
-            time.sleep(0.45)
-        stage=m.poll(final=True)
-        save(tmp,m,stage)
-        return p.returncode or {'stop':78,'invalid':79}.get(stage,0)
+                healthy=m.poll() not in ('invalid','stop') and not (m.partial or m.pending or m.unmatched)
+                if p.returncode==0 and not failure and m.calls<=calls_before:
+                    retry.row.update(error='NO_NEW_USAGE',status=None)
+                    retry.finish(False);publish();save(tmp,m,'invalid')
+                    return 79
+                if (p.returncode==0 and not failure) or cancelled or not healthy:
+                    retry.finish(p.returncode==0 and stage not in ('stop','invalid'));publish()
+                    return 79 if cancelled else p.returncode or {'stop':78,'invalid':79}.get(stage,0)
+                sid=namespace['resume_identity'](home,Path.cwd())
+                if not sid or proof is None or namespace['rules_fingerprint'](pinned)!=proof:
+                    retry.finish(False);publish()
+                    return p.returncode or 1
+                code=failure['code'] if failure else 'CODEX_EXIT_'+str(abs(p.returncode))
+                if not retry.failure(code,(failure or {}).get('status'),namespace['retry_after'](tail)):
+                    publish()
+                    return p.returncode or 1
+                publish()
+                while time.time()*1000 < retry.row['nextRetryAt']:
+                    if cancelled or m.poll() in ('invalid','stop') or namespace['rules_fingerprint'](pinned)!=proof:
+                        retry.finish(False);publish()
+                        return 79
+                    time.sleep(0.25)
+                argv=namespace['resume_command'](cmd,sid)
+                prompt.seek(0);prompt.truncate()
+                prompt.write('继续原任务。先核对原会话已有成果及工具结果，避免重复操作，完成剩余工作和五节交接。\n'.encode()+body)
     except Exception:
         halt()
+        retry.finish(False);publish()
         save(tmp,m,'invalid')
         return 79
+    finally:
+        signal.signal(signal.SIGTERM,previous_handler)
 
 def closeout(home,tmp):
     event=json.load(sys.stdin)

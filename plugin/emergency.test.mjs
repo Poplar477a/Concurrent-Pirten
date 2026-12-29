@@ -92,16 +92,30 @@ test('sealed issues classify failures and short sessions',()=>{
  assert(sealedIssues({...healthy,released:true},0).includes('released'))
 })
 
-test('explicit upstream credential rejection stops emergency before starting a container',async t=>{
+test('manual emergency after upstream rejection keeps the sealed session, budget and ownership',async t=>{
  const fix=makeState()
  t.after(()=>rmSync(fix.state,{recursive:true,force:true}))
  const file=join(fix.dir,'task7.final'),final=JSON.parse(fs.readFileSync(file,'utf8'))
  final.metrics.providerFailure={code:'UPSTREAM_CREDENTIAL_REJECTED',status:400,source:'task_complete',retryable:false}
+ final.metrics.error={code:final.metrics.providerFailure.code}
+ delete final.metrics.streamFailure
+ final.metrics.flags=final.metrics.flags.filter(flag=>flag!=='stream_interrupted')
  fs.writeFileSync(file,JSON.stringify(final))
  const {ctx,deps}=fakeBackend(fix)
- await assert.rejects(()=>runEmergency({state:fix.state,batch:fix.id,slot:'task7',deps}),{code:'REPAIR_CREDENTIAL_REVIEW'})
- assert.equal(ctx.starts,0)
- assert.equal(ctx.launches.length,0)
+ const run=await runEmergency({state:fix.state,batch:fix.id,slot:'task7',deps})
+ assert.equal(run.phase,'launched')
+ assert.equal(ctx.starts,1)
+ assert.equal(ctx.launches.length,1)
+ const {cid,slot,account,provider}=ctx.launches[0]
+ assert.deepEqual([cid,slot,account,provider],[CID,'task7','original','free'])
+ assert.deepEqual([run.sessionId,run.callsBefore,run.peakBefore,run.baseHead],[SID,9,22000,BASE])
+ const record=JSON.parse(fs.readFileSync(join(fix.state,'emergency',run.runId+'.json')))
+ assert.deepEqual(record.ownedFiles,['src/a.rs'])
+ const [prompt,runner]=ctx.inputs.map(input=>input.data)
+ assert(prompt.includes('src/a.rs')&&!prompt.includes('src/b.rs'))
+ assert(runner.includes(' resume ')&&runner.includes(' '+SID+' -'))
+ assert(!runner.includes('--last'))
+ assert.deepEqual(JSON.parse(fs.readFileSync(file)),final)
 })
 
 test('emergency prompt and validation stay bounded and same-session',()=>{

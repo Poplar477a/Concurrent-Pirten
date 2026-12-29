@@ -312,7 +312,6 @@ async function loadTarget(state,batch,slot,deps={}){
  if(!final?.metrics)fail('TARGET_NOT_FOUND','该槽位没有封存记录')
  const metrics=final.metrics
  if(metrics.sealed!==true)fail('NOT_SEALED','该槽位尚未封存')
- if(metrics.providerFailure?.code==='UPSTREAM_CREDENTIAL_REJECTED'||metrics.error?.code==='upstream_credential_rejected')fail('REPAIR_CREDENTIAL_REVIEW','上游已拦截疑似凭据，须先核查内容与服务限制，保留原会话并停止重复补发')
  if(metrics.released===true||metrics.retiring)fail('SEALED_RELEASED','该槽位容器已释放或正在清理，无法原地续跑')
  const expiresAt=recoveryExpiry(state,id,slot,metrics)
  const plan=await verifiedPlan(id,deps.loadPlan||loadPlan)

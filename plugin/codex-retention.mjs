@@ -1,4 +1,5 @@
 // Only the private CLI can request the ID list. No route exposes it over HTTP.
+import {expireCredentials} from './codex-accounts.mjs'
 import {execFile,execFileSync} from 'node:child_process'
 import fs from 'node:fs'
 import {homedir} from 'node:os'
@@ -19,6 +20,7 @@ export function scheduleCleanup(){
  const dir=join(homedir(),'.pirten-codex','sealed')
  let busy=false
  function sweep(){
+   try{expireCredentials()}catch{}
    if(busy||!fs.existsSync(dir))return
    try{if(!fs.readdirSync(dir).some(name=>name.endsWith('.json')))return}catch{return}
    busy=true

@@ -61,6 +61,10 @@ class Editions(unittest.TestCase):
                 for file in WEB:
                     self.assertEqual((folder/'plugin'/file).exists(), name != TERMINAL)
         self.assertFalse(any(self.folders[TERMINAL].rglob('*.html')))
+        for folder in self.folders.values():
+            for name in ('error-view.mjs','workspace-export.mjs','workspace_export.py'):
+                self.assertTrue((folder/'plugin'/name).is_file(),name)
+            self.assertTrue((folder/'docs/workspace-export.md').is_file())
 
     def test_release_archives(self):
         release = self.base/'release'

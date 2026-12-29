@@ -27,6 +27,7 @@ SAMPLES=[b'sk-'+b'x'*16,b'Bearer '+b'x'*20,
          b'-----BEGIN '+b'RSA PRIVATE KEY-----',
          b'https://'+b'user:fixture@'+b'example.invalid/path',b'api_key = "'+b'x'*20+b'"',
          b'password='+b'x'*20]
+tool_kind='command'
 state=[]
 lock=threading.Lock()
 
@@ -54,6 +55,10 @@ class Stub(BaseHTTPRequestHandler):
             item=dict(type='function_call',id='fc_'+str(stage),
                       call_id='call_clean' if stage==0 else 'call_sensitive',
                       name='exec_command',arguments=json.dumps(dict(cmd=command)))
+            if tool_kind=='exec':
+                item=dict(type='custom_tool_call',id='fc_'+str(stage),
+                    call_id='call_clean' if stage==0 else 'call_sensitive',name='exec',
+                    input='const result = await tools.exec_command('+json.dumps(dict(cmd=command))+'); text(result.output);')
         else:
             item=dict(type='message',id='msg_final',role='assistant',
                       content=[dict(type='output_text',text='Offline verification completed')])
@@ -106,9 +111,12 @@ stream_max_retries = 0
 
 
 def main():
+    global tool_kind
     parser=argparse.ArgumentParser()
     parser.add_argument('--parallel',type=int,default=1,choices=range(1,33))
+    parser.add_argument('--tool-kind',choices=('command','exec'),default='command')
     args=parser.parse_args()
+    tool_kind=args.tool_kind
     cli=shutil.which('codex.exe' if os.name=='nt' else 'codex')
     if not cli:
         raise SystemExit('CODEX_NOT_FOUND')
@@ -122,7 +130,7 @@ def main():
         and not any(row['sensitiveForwarded'] for row in state)
         and stages=={str(i):args.parallel for i in range(3)}
         and all(row['notice'] and row['cleanForwarded'] for row in state if row['stage']==2))
-    print(json.dumps(dict(ok=ok,parallel=args.parallel,requests=len(state),stages=stages,
+    print(json.dumps(dict(ok=ok,parallel=args.parallel,toolKind=tool_kind,requests=len(state),stages=stages,
                          sensitiveForwarded=any(row['sensitiveForwarded'] for row in state),
                          providerRequests=0,slots=rows)))
     return 0 if ok else 1

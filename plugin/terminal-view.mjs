@@ -1,4 +1,5 @@
 import {terminalText} from './terminal-input.mjs'
+import {errorView} from './error-view.mjs'
 
 const UNKNOWN = '未知'
 const hostPath = /^(?:[A-Za-z]:[\\/]|\\\\|\/|~[\\/]|(?:file|ssh):\/\/)/i
@@ -132,7 +133,9 @@ export function accounts(snapshot) {
     `账号列表（${items.length}）`,
     ...items.map((item, index) => {
       const marker = current?.index === index ? '当前 · ' : ''
-      return `${index + 1}. ${marker}名称：${safeText(item?.name)} · 类型：${provider(item?.provider)} · 并发配置：${countText(item?.limit)} · 已确认：${countText(item?.confirmed)}`
+      const retention = item?.storage === 'permanent' ? '永久保存' : item?.storage === 'temporary' ?
+        (item.expiresAt <= Date.now() ? '临时已过期' : '临时至 '+timeText(item.expiresAt)) : '旧版存储'
+      return `${index + 1}. ${marker}名称：${safeText(item?.name)} · 类型：${provider(item?.provider)} · 并发配置：${countText(item?.limit)} · 已确认：${countText(item?.confirmed)} · ${retention}`
     })
   ].join('\n')
 }
@@ -149,8 +152,7 @@ function taskLines(row, index) {
   const calls = countText(row?.calls)
   const peakInput = countText(row?.peakInput)
   const stageName = stage(row?.stage)
-  const error = /^[A-Z][A-Z_0-9]{1,63}$/.test(row?.error) ? row.error : ''
-  const issues = [error, row?.short ? '短会话' : '', row?.usageHealthy===false ? '计量待核实' : ''].filter(Boolean)
+  const issues = [row?.short ? '短会话' : '', row?.usageHealthy===false ? '计量待核实' : ''].filter(Boolean)
   const pending = count(row?.pendingTools)
   const unmatched = count(row?.unmatchedTools)
   const tools = pending === null && unmatched === null
@@ -164,6 +166,7 @@ function taskLines(row, index) {
     `任务 ${index + 1}：${state(row?.state, taskStateNames)}`,
     '  原计划项　'+countText(row?.item),
     `  预算：调用 ${calls} 次 · 输入峰值 ${peakInput} · 阶段：${stageName}`,
+    '  ' + errorView(row),
     `  工具配对：${tools}`,
     `  补丁：${patch} · 交接：${flag(row?.handoffExists, '已登记', '未确认')}`,
     '  ' + (saved === UNKNOWN ? '未记录会话状态' : saved) + expiry,

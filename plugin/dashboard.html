@@ -47,11 +47,11 @@ details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1
 <div class="split"><div><h1>调用监控</h1><p class="muted" id="stamp">读取本机批次…</p></div>
 <div class="line" id="controls"><select id="picker" aria-label="选择批次"><option value="">自动跟随最新批次</option></select><select id="timer" aria-label="自动刷新间隔"><option value="live">实时推送</option><option value="5">自动 · 5 秒</option><option value="10">自动 · 10 秒</option><option value="30">自动 · 30 秒</option><option value="60">自动 · 60 秒</option><option value="0">暂停刷新</option></select><button id="refresh">↻ 刷新</button></div></div>
 <div id="profiles">
-<div class="line"><strong>Pirten 隔离执行账号</strong><b id="who">读取中</b><select id="accounts" aria-label="选择账号" disabled></select><button id="switchAccount" disabled>切换账号</button><button id="importToggle" aria-expanded="false" aria-controls="profileForm">导入 .sh</button></div>
+<div class="line"><strong>Pirten 隔离执行账号</strong><b id="who">读取中</b><select id="accounts" aria-label="选择账号" disabled></select><button id="switchAccount" disabled>切换账号</button><button id="persistAccount" disabled>永久保存</button><button id="deleteAccount" disabled>删除账号</button><button id="importToggle" aria-expanded="false" aria-controls="profileForm">导入 .sh</button></div>
 <small id="accountNote" role="status">隔离执行使用 gpt-6.3-astra 高强度。目标 18 至 67 次真实调用，60 次开始收尾，68 次交接。切换账号不会自动派发。</small>
 <div id="profileForm" hidden>
-<div class="line"><input type="file" id="scriptFile" aria-label="Pirten 配置脚本" accept=".sh"><input id="accountName" autocomplete="off" placeholder="账号备注，如 开发者 2" aria-label="账号备注" maxlength="24"><label for="accountLimit">初始上限</label><select id="accountLimit"></select><button id="saveAccount" class="primary">加密导入</button></div>
-<small>选择 Pirten 官方配置文件（最多 128 KB）。只提取支持的字段，不执行脚本。凭据使用 Windows DPAPI 加密保存在本机。备注仅用中文、字母、数字或空格，请勿填写密钥。导入后需单独切换。</small>
+<div class="line"><input type="file" id="scriptFile" aria-label="Pirten 配置脚本" accept=".sh"><input id="accountName" autocomplete="off" placeholder="账号备注，如 开发者 2" aria-label="账号备注" maxlength="24"><label for="accountLimit">初始上限</label><select id="accountLimit"></select><label for="accountStorage">保留方式</label><select id="accountStorage"><option value="temporary">临时导入 · 6 小时</option><option value="permanent">永久导入 · 直到删除</option></select><button id="saveAccount" class="primary">导入账号</button></div>
+<small>选择 Pirten 官方配置文件（最多 128 KB）。只提取支持的字段，不执行脚本。临时凭据最长保留 6 小时，永久凭据加密保存至主动删除。Windows 使用当前用户 DPAPI。备注仅用中文、字母、数字或空格，请勿填写密钥。导入后需单独切换。</small>
 </div></div>
 <div id="capacity"><div class="line"><span id="pulse">正在连接</span><b id="activeCount">运行 —</b><span id="used">占用 —</span><span id="waiting">等待 —</span></div><div class="line"><span id="limitTarget"></span><label for="limit">全局并发上限</label><select id="limit" disabled></select><button id="apply" disabled>更新上限</button></div><small id="message" role="status">上限对所有对话生效。降档不打断正在执行的任务。</small></div>
 <section id="manualPause"><div class="split"><h2 id="manualTitle">新会话保护</h2><button type="button" id="togglePause" disabled>暂停新派发</button></div><p id="manualMessage" role="status"></p></section>
@@ -69,4 +69,4 @@ details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1
 <section><div class="split"><div><h2>最近会话调用次数</h2><small id="hist">读取最近 20 份本地记录…</small></div><div class="legend"><span>达到 18 次</span><span>低于 18 次</span></div></div>
 <div id="bars"></div><div class="split"><small id="histHelp">较早 → 最新 · 点击柱形查看指令</small><small id="sample"></small></div><div id="past"></div></section>
 <footer>仅本机可见　·　历史记录可能含零调用失败项，官方判分未知。</footer>
-</main><script src="/view.js"></script></html>
+</main><script type="module" src="/view.js"></script></html>

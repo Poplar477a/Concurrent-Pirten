@@ -4,6 +4,7 @@ import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {safeText} from './safe-text.mjs'
 import {retentionMs} from './session-policy.mjs'
+import {projectErrorCode,projectProviderFailure,projectRetry} from './error-view.mjs'
 
 const repoId=/^[a-f0-9]{64}$/,runId=/^run-[a-f0-9]{32}$/,accountId=/^p[a-f0-9]{32}$/
 const historyLimit=128,statusLimit=2*1024*1024
@@ -60,7 +61,7 @@ function row(t,i,report,stale){
    expiresAt:sealed&&sealed<=8640000000000000-retentionMs?sealed+retentionMs:null,
    short:t.short===true,changed:Array.isArray(t.changed)?t.changed.length:null,
    patch:digest(t.patch),handoffExists:t.handoffExists===true&&digest(t.note),
-   error:typeof t.error==='string'&&/^[A-Z][A-Z_0-9]{1,63}$/.test(t.error)?t.error:null}
+   error:projectErrorCode(t.error),retry:projectRetry(t.retry),providerFailure:projectProviderFailure(t.providerFailure)}
 }
 function project(report,source){
  const {repo,id,latest,mtime,start}=source

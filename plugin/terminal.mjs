@@ -13,12 +13,16 @@ const help=[
  '  task <批次> <槽号>    阅读任务书',
  '  handoff <批次> <槽号> 阅读交接正文，不生成回收回执',
  '  sessions             查看本机最近 128 条会话 ID（跨账号）',
+ '  export <批次> <槽号>  导出受阻工作区到本机私有目录',
  '  history / repos      最近调用 / 仓库',
  '  watch                每两秒更新概览，Ctrl+C 退出',
  '  switch <账号序号>     切换账号',
+ '  persist <账号序号>    将有效凭据转为永久保存',
+ '  delete <账号序号>     删除导入账号及本机凭据，保留历史',
  '  limit <并发>          修改当前账号上限（1、2、4、8、16、32）',
  '  pause / resume       暂停新批次 24 小时 / 解除手动暂停',
- '  import <.sh 路径> <备注> <并发>    只读取文件，导入后另行切换',
+ '  import <.sh 路径> <备注> <并发> [temporary|permanent]    导入后另行切换',
+ '  temporary 最长 6 小时，permanent 加密保存至主动删除。省略时沿用平台默认。',
  '  menu / help / quit   交互模式 / 帮助 / 退出',
  '序号从 1 开始。交互模式可单独输入 import 或 switch。非交互写入需在末尾加 --confirm。',
  '面板仅展示通过 --account 派发的 Docker 批次。仓库操作请直接用 --repo。'
@@ -27,8 +31,12 @@ const messages=new Map([
  ['format','请核对 .sh 文件路径、大小及编码。'],['invalid profile','脚本字段不完整或不一致。'],
  ['unsupported endpoint','不支持此脚本中的接口地址。'],['duplicate name','备注已存在，请换一个备注。'],
  ['profile limit','账号数量已达上限。'],['keyring unavailable','密钥环不可用，请检查 keyutils 和当前用户权限。'],
+ ['credential store unavailable','本机加密存储不可用，请核对用户目录归属及权限。'],
  ['dpapi unavailable','Windows 加密保存失败，请检查 Python 和安装目录。'],
  ['session index','会话索引读取失败，请检查本机索引和 Python 环境。'],
+ ['EXPORT_NOT_BLOCKED','该槽位没有受阻或短会话标记。'],['EXPORT_NOT_SEALED','容器仍在运行或尚未封存，无法导出。'],
+ ['EXPORT_CONTAINER_UNAVAILABLE','原容器已不存在，无法导出工作区。'],['EXPORT_SCOPE','账号或批次已变化，请刷新后重试。'],
+ ['EXPORT_BUSY','已有工作区正在导出，请稍后重试。'],['EXPORT_SIZE_LIMIT','工作区超过 256 MiB 或文件数量上限，已停止导出。'],
  ['unselected','请先导入并切换账号。'],['absent','未找到该条记录，或正文未通过核对。'],
  ['confirm','操作尚未确认。请核对目标和实际额度后在末尾加 --confirm。'],
  ['invalid','参数有误，输入 help 查看用法。'],['busy','设置已变化、正在写入或仍有活动批次，请刷新后重试。']
@@ -47,7 +55,7 @@ async function command(control,args,rl){
  const [action,...params]=args
  const confirmed=params.at(-1)==='--confirm'
  if(confirmed)params.pop()
- const [a,b,c]=params
+ const [a,b,c,d]=params
  const count=n=>requireInput(params.length===n)
  const {data,post}=control
  if(action==='help'||action==='--help'){count(0);return help}
@@ -76,12 +84,37 @@ async function command(control,args,rl){
  }
  const save=(path,fields)=>requireInput(post(path,{account,rev,...fields}),'busy')
  if(action==='import'){
-   count(3)
+   requireInput(params.length===3||params.length===4)
+   requireInput(d===undefined||['temporary','permanent'].includes(d))
    const limit=number(c)
    requireInput(levels.includes(limit)&&/^[\p{Script=Han}A-Za-z0-9 ]{1,24}$/u.test(b)&&b.trim())
    if(!await confirm('导入「'+b+'」并确认实际额度 '+limit+' 路？'))return '已取消。'
-   const result=save('/account-import',{script:readScript(a),name:b,limit})
-   return (result.temporary?'已存入当前用户密钥环，最长 6 小时。':'已用 Windows DPAPI 加密保存。')+'请用 accounts 核对后再切换。'
+   const result=save('/account-import',{script:readScript(a),name:b,limit,...(d?{storage:d}:{})})
+   return (result.temporary?'临时导入完成，最长保留 6 小时。':'永久导入完成，凭据已在本机加密保存至主动删除。')+'请用 accounts 核对后再切换。'
+ }
+ if(action==='export'){
+   count(2)
+   const info=entry(snapshot.batches,a),slot=entry(info.slots,b)
+   if(!await confirm('导出受阻工作区？源码和 Git 对象可能含敏感数据，请仅在本机核对。'))return '已取消。'
+   const result=await post('/workspace-export',{account,rev,batch:info.id,slot,confirm:true})
+   requireInput(result?.download,'absent')
+   return '工作区已导出至 '+result.download.file+'\nSHA-256 '+result.download.sha256+'\n原会话与容器保持不变，默认排除账号、原始对话和运行配置。'
+ }
+ if(action==='persist'){
+   count(1)
+   const target=entry(snapshot.accounts,a)
+   requireInput(/^p[0-9a-f]{32}$/.test(target.id))
+   if(!await confirm('将「'+target.name+'」改为永久保存至主动删除？'))return '已取消。'
+   save('/account-persist',{id:target.id,confirm:true})
+   return '已改为永久保存，账号选择与历史记录保持不变。'
+ }
+ if(action==='delete'){
+   count(1)
+   const target=entry(snapshot.accounts,a)
+   requireInput(/^p[0-9a-f]{32}$/.test(target.id))
+   if(!await confirm('删除「'+target.name+'」及本机凭据并保留历史？'))return '已取消。'
+   save('/account-delete',{id:target.id,confirm:true})
+   return '账号及本机凭据已删除，历史批次和会话记录保留。'
  }
  if(action==='switch'){
    count(1)
@@ -120,8 +153,8 @@ async function menu(control){
      if(['q','quit','exit'].includes(line))break
      const args=(line||'show').split(/\s+/)
      try{
-       if(line==='import')args.push(await rl.question('.sh 文件路径 > '),await rl.question('账号备注 > '),await rl.question('已确认的并发额度 > '))
-       if(line==='switch'){
+       if(line==='import')args.push(await rl.question('.sh 文件路径 > '),await rl.question('账号备注 > '),await rl.question('已确认的并发额度 > '),(await rl.question('temporary 临时 / permanent 永久，默认 temporary > ')).trim()||'temporary')
+       if(line==='switch'||line==='delete'||line==='persist'){
          print(accounts(control.data('/batches')))
          args.push(await rl.question('账号序号 > '))
        }

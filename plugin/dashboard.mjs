@@ -1,3 +1,4 @@
+import {createWorkspaceExport} from './workspace-export.mjs'
 import {scheduleRetention} from './retention.mjs'
 import {sealedExpiry} from './session-policy.mjs'
 import {operatorPause,updateOperatorPause} from './operators.mjs'
@@ -9,7 +10,7 @@ import {policy,seats,updateLimit,levels,developerLimit,profiles,switchAccount} f
 import {bindingStats} from './bindings.mjs'
 import {rollup} from './supervision.mjs'
 import {sourceActivity} from './source-job.mjs'
-import {importProfile} from './accounts.mjs'
+import {importProfile,deleteProfile,expireProfileCredentials,persistProfile} from './accounts.mjs'
 import {safeText,sentPrompt,historicPrompt} from './instructions.mjs'
 import {catalog,loadPlan} from './isolation.mjs'
 import fs from 'node:fs'
@@ -249,7 +250,9 @@ export function createDashboard({state=defaultRoot,external=false,codexAccounts=
   }catch{}
   return out
  }
+ const exportWorkspace=createWorkspaceExport({root:state,mode:'dsh',accounts:()=>profiles(state)})
  async function post(path,input){
+  if(path==='/workspace-export')return exportWorkspace(input)
   let next
   if(path==='/operator-pause'){
     next=updateOperatorPause(input,state)
@@ -280,6 +283,10 @@ export function createDashboard({state=defaultRoot,external=false,codexAccounts=
     const p=policy(state)
     if(input.rev!==p.rev||seats(state).length)return null
     next=acknowledge(state,p,input.revision)
+  }else if(path==='/account-persist'){
+    next=persistProfile(input,state)
+  }else if(path==='/account-delete'){
+    next=deleteProfile(input,state)
   }else if(path==='/account-switch'){
     next=switchAccount(input,state)
   }else if(path==='/limit')next=typeof input.account==='string'?updateLimit(input,state):null
@@ -288,7 +295,14 @@ export function createDashboard({state=defaultRoot,external=false,codexAccounts=
   return next
  }
  return servePanel({data,health,post,external,port,version,listen,maxConcurrent,maxStreams,collectEmergencies,
-   onListen:()=>{if(!external&&state===defaultRoot&&port===18732)return scheduleRetention(state)}})
+   onListen:()=>{
+     if(external)return
+     const sweep=()=>{try{expireProfileCredentials(state)}catch{}}
+     sweep()
+     const timer=setInterval(sweep,60000);timer.unref()
+     const stop=state===defaultRoot&&port===18732?scheduleRetention(state):null
+     return ()=>{clearInterval(timer);stop?.()}
+   }})
 }
 export function dashboard(options={}){return createDashboard(options)}
 if(process.argv[1]&&import.meta.filename===process.argv[1]){

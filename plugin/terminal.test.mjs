@@ -25,7 +25,7 @@ function fixture(t){
  }
  const account='p'+'1'.repeat(32),other='p'+'2'.repeat(32)
  function seed(){
-   fs.mkdirSync(state,{recursive:true})
+   fs.mkdirSync(state,{recursive:true,mode:0o700})
    const accounts=[account,other].map((id,i)=>({id,name:i?'备用':'开发',provider:'ws',limit:4,confirmed:4}))
    fs.writeFileSync(join(state,'limits.json'),JSON.stringify({account,accounts,rev:1}))
  }
@@ -125,4 +125,56 @@ test('only the explicit sessions command lists private IDs, independently of exp
  const failed=cli('sessions')
  assert.notEqual(failed.status,0)
  assert.ok(!(failed.stderr+failed.stdout).includes('private_marker'))
+})
+
+test('terminal permanent import and deletion share Web storage and revision checks',async t=>{
+ if(process.platform!=='linux')return
+ const {home,state,cli,run}=fixture(t)
+ const script=join(home,'fixture.sh')
+ fs.writeFileSync(script,'BASE_URL="https://free.pirten.com/v1"\nAPI_KEY="fixture_key_12"')
+ assert.notEqual(cli('import',script,'永久账号','4','permanent').status,0)
+ assert.match(run('import',script,'永久账号','4','permanent','--confirm'),/永久导入完成/)
+ let doc=JSON.parse(fs.readFileSync(join(state,'limits.json')))
+ const imported=doc.accounts.at(-1),index=doc.accounts.length
+ assert.equal(imported.storage,'permanent');assert.equal(imported.expiresAt,0)
+ assert.ok(fs.existsSync(join(state,imported.id+'.vault')))
+ assert.ok(!fs.readFileSync(join(state,imported.id+'.vault'),'utf8').includes('fixture_key_12'))
+ assert.match(run('accounts'),/永久保存/)
+ assert.notEqual(cli('delete',String(index)).status,0)
+ assert.match(run('delete',String(index),'--confirm'),/已删除/)
+ assert.ok(!fs.existsSync(join(state,imported.id+'.vault')))
+ doc=JSON.parse(fs.readFileSync(join(state,'limits.json')))
+ assert.ok(!doc.accounts.some(a=>a.id===imported.id))
+ assert.notEqual(cli('delete','1','--confirm').status,0)
+})
+
+test('Web permanent account import and deletion require the local origin and preserve historical batches',async t=>{
+ if(process.platform!=='linux')return
+ const {state,base,seed,other}=fixture(t)
+ seed()
+ const server=createCodexWeb({state,port:0})
+ await once(server,'listening')
+ t.after(()=>{server.closeAllConnections();server.close()})
+ const origin='http://127.0.0.1:'+server.address().port
+ const headers={'X-Pirten-View':'1','Content-Type':'application/json',origin}
+ const post=(path,input,h=headers)=>fetch(origin+path,{method:'POST',headers:h,body:JSON.stringify(input)})
+ const request={script:'BASE_URL="https://free.pirten.com/v1"\nAPI_KEY="fixture_key_12"',name:'Web永久',limit:4,rev:1,storage:'permanent'}
+ assert.equal((await post('/account-import',request,{...headers,origin:'http://example.invalid'})).status,403)
+ let response=await post('/account-import',request)
+ assert.equal(response.status,200)
+ const imported=await response.json()
+ assert.equal(imported.storage,'permanent')
+ const historical=join(base,'a'.repeat(64),'run-'+'b'.repeat(32))
+ fs.mkdirSync(historical,{recursive:true});fs.writeFileSync(join(historical,'evidence.txt'),'historical receipt')
+ fs.writeFileSync(join(historical,'status.json'),JSON.stringify({batch:'run-'+'b'.repeat(32),webAccount:imported.id,
+  mode:'docker',smoke:false,base:'c'.repeat(40),parallel:1,pendingReview:true,
+  tasks:[{state:'review',task:'历史任务',files:['old.txt'],calls:20}]}))
+ response=await post('/account-delete',{id:imported.id,rev:1,confirm:true})
+ assert.equal(response.status,409)
+ response=await post('/account-delete',{id:imported.id,rev:2,confirm:true})
+ assert.equal(response.status,200)
+ assert.ok(!fs.existsSync(join(state,imported.id+'.vault')))
+ assert.equal(fs.readFileSync(join(historical,'evidence.txt'),'utf8'),'historical receipt')
+ assert.equal((await post('/account-delete',{id:'original',rev:3,confirm:true})).status,409)
+ assert.equal((await post('/account-persist',{id:other,rev:3,confirm:false})).status,409)
 })

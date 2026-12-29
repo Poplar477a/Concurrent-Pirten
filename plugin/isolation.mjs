@@ -231,7 +231,7 @@ export async function prepare(id,project,branch,head,task,network='bridge'){
    await rules(v,cid,['check_calls.py'])
    await snapshot(v,cid,project,branch,head,undefined,task.prior)
    const templates=workerRules(task.slot)
-   const payload={...loc,...templates,project,head,prior:task.prior,provider:task.provider||"free",owned_files:task.owned_files,reviewOnly:!!task.reviewOnly,budget:readFileSync(new URL('./budget.py',import.meta.url),'utf8'),contentSafety:readFileSync(new URL('./content_safety.py',import.meta.url),'utf8'),runner:readFileSync(new URL("./slot.sh",import.meta.url),"utf8"),handoff:task.handoff,prompt:task.prompt}
+   const payload={...loc,...templates,project,head,prior:task.prior,provider:task.provider||"free",owned_files:task.owned_files,reviewOnly:!!task.reviewOnly,providerError:readFileSync(new URL('./provider_error.py',import.meta.url),'utf8'),budget:readFileSync(new URL('./budget.py',import.meta.url),'utf8'),contentSafety:readFileSync(new URL('./content_safety.py',import.meta.url),'utf8'),runner:readFileSync(new URL("./slot.sh",import.meta.url),"utf8"),handoff:task.handoff,prompt:task.prompt}
    const configDigest=await input(['exec','-i',cid,'python3','-c',readFileSync(new URL('./prepare.py',import.meta.url),'utf8')],JSON.stringify(payload))
    if(!/^[a-f0-9]{64}$/.test(configDigest))throw Error('invalid config receipt')
    if(task.draft){
