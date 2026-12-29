@@ -50,7 +50,7 @@ details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1
 <p id="remedyMessage" role="status"></p><div id="remedyRows"></div>
 <button type="button" id="resumeRemedy" hidden>新开会话接手已核实的开发任务并继续执行</button></section>
 <section id="emergency"><div class="split"><div><h2>封存会话紧急修复</h2><small>在原封存容器内用 codex exec resume 同一会话补发续问；不新建会话，不改写封存记录，受当前并发上限约束。</small></div><button type="button" id="inspectEmergency">刷新问题清单</button></div>
-<p id="emergencyMessage" role="status">点击刷新读取封存槽位问题清单。</p><div id="emergencyRuns"></div><div id="emergencyRows"></div></section>
+<p id="emergencySummary">正在读取修复记录…</p><p id="emergencyMessage" role="status"></p><div id="emergencyRuns"></div><div id="emergencyRows"></div></section>
 <section id="parallelGroups" hidden><div class="split"><h2>并发分组</h2><small id="parallelCount"></small></div><div id="parallelCards"></div></section>
 <section><div class="split"><div class="line"><h2 id="project">槽位详情</h2><span class="badge" id="state">加载中</span></div><small id="meta"></small></div><div id="rows">正在读取隔离区统计…</div></section>
 <section id="preparing" hidden><h2>MAA 源码与构建工具</h2><div id="sources"></div></section>

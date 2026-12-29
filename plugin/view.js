@@ -15,13 +15,19 @@ function gauge(title,n,max,target,color,note){
  const high=n>=target&&target!==18||target===18&&n>=60
  return '<div><small>'+title+'</small><div class="split"><strong>'+fmt(n)+'</strong><small>/ '+fmt(max)+'</small></div><div class="track"><i class="'+(high?'alert':color)+'" style="width:'+Math.min(100,(n||0)/max*100)+'%"></i><em style="left:'+target/max*100+'%"></em></div><small>'+note+'</small></div>'
 }
+function repairLabel(run){
+ if(!run)return ''
+ if(run.phase==='done')return run.exit!==0?'修复退出异常':run.sessionPreserved===false?'原会话未保留':run.verified?'同会话修复已核验':'修复已结束 · 待核验'
+ return ({reserved:'修复准备中',launched:'同会话修复中',failed:'修复启动失败',interrupted:'修复中断'})[run.phase]||'待核对'
+}
 function audit(r){
  const mode=r.released?(r.releaseReason==='retention'?(r.workArchive?'对话已过期 · 工作副本已保存':'对话已过期 · Git 已归档'):'已释放 · Git 已归档'):r.notStarted?'未启动':r.interrupted?'已中止':r.legacy?'旧版共享容器':r.sealed?(r.archived?'已封存 · Git 已归档':'已停止 · 待复核'):r.phase==='prepared'?'已准备 · 待启动':r.queued?'待创建':r.gitVerified?'独立容器 · 联网':'待核实'
  const expiry=r.expiresAt&&!r.released?'<span>对话到期 '+esc(new Date(r.expiresAt).toLocaleString())+'</span>':''
  const state=r.gitVerified?(r.uncommitted?'有未提交改动':'工作树干净'):'Git 未核实'
  const short=x=>x?esc(x.slice(0,10)):'—'
  return '<div class="audit"><span class="badge '+(r.legacy||r.uncommitted||r.gitAudit==='review'?'warn':r.gitVerified?'ok':'')+'">'+mode+'</span>'+expiry+
- (r.emergency?.stale===true?'<span class="badge warn">紧急修复已更新（未入封存）</span><span>修复后 '+fmt(r.emergency.callsAfter)+' 次调用 · 提交 <code>'+short(r.emergency.commitAfter)+'</code></span>':'')+
+ (r.repair?'<span class="badge '+(r.repair.verified?'ok':'warn')+'">'+esc(repairLabel(r.repair))+(r.repair.phase==='launched'&&Number.isInteger(r.repair.callsObserved)?' · 已观察 '+fmt(r.repair.callsObserved)+' 次':'')+'</span>':'')+
+ (r.emergency&&r.sealedCalls!==undefined?'<span>原封存 '+fmt(r.sealedCalls)+' 次 → 核验后 '+fmt(r.calls)+' 次 · 修复提交 <code>'+short(r.emergency.commitAfter)+'</code> · Git 审计与交接仍按原封存记录展示</span>':'')+
  '<span>'+state+'</span><span>容器 <code>'+esc(r.container||'—')+'</code></span><span>目录 <code>'+esc(r.dir||'—')+'</code></span>'+
  '<span>分支 <code>'+esc(r.branch||r.expected||'—')+'</code></span><span>基线 → 当前 <code>'+short(r.base)+' → '+short(r.commit)+'</code></span>'+
  '<span>提交 '+fmt(r.commitCount)+' 次</span><span>会话 '+fmt(r.sessions)+' 个</span></div>'
@@ -59,13 +65,7 @@ function renderGroups(b,rows){
  panel.hidden=!layout
  if(!layout)return
  $('parallelCount').textContent=layout.groups+' 组 · 每组最多 '+layout.size+' 项 · 共 '+rows.length+' 项'
- const c=data.classification
- const cards=[
- ...(c?[
- ['运行中',c.running,'其余未启动或待核实 '+c.other],
- ['响应流中断',c.stream,'解码 '+c.DECODE+' · 发送 '+c.SEND+' · 断开 '+c.DISCONNECTED],
- ['其他审计异常',c.review,'含非断流的服务错误'],
- ['Git 审计通过',c.verified,'另需核对交接与业务验收']]:[]),]
+ const cards=[]
  for(let index=0;index<layout.groups;index++){
    const group=rows.slice(index*layout.size,(index+1)*layout.size)
    const running=group.filter(r=>r.executorRunning&&!r.sealed).length
@@ -92,7 +92,7 @@ function render(b,data){
  ['Git 审计通过',c.verified,'另需核对交接与业务验收']]:[]),
  ['批次调用总数',totals('calls'),values.length+' / '+rows.length+' 个槽位有记录'],
  ['达到 18 次',values.length?hits+' / '+values.length:'—','按有记录的槽位统计'],
- ['工具调用',totals('tools'),'收到 '+totals('toolResults')+' 次工具结果'],
+ [rows.some(r=>r.emergency)?'原封存工具调用':'工具调用',totals('tools'),'收到 '+totals('toolResults')+' 次工具结果'],
  ['最高单次输入',peaks.length?fmt(Math.max(...peaks)):'—','上下文上限 250K tokens'],
  ['执行并发峰值',fmt(data.peaks?.executing),'实际启动 '+fmt(data.started?.executing)+' / '+rows.length+' 个槽位'],
  ['容器准备峰值',fmt(data.peaks?.prepared),'进入执行的阶段单独统计']]
@@ -124,12 +124,12 @@ function render(b,data){
     const label=r.phase==='frozen'?'因批次冻结未派发':r.phase==='prepare_failed'?'准备失败':r.notStarted?'未启动':r.interrupted?'已中止':r.exit!=null?'退出码 '+r.exit:r.executorRunning?'执行中':r.phase==='starting'?'正在启动':r.phase==='auditing'?'审计中':pending?(r.calls?'已产生调用':'等待数据'):'未返回退出码'
     if(r.notStarted)return '<div class="skipped"><b>'+slotLabel+'</b><span class="badge warn">'+label+'</span>'+task+(r.pauseReason?'<div class="issue">⚠ 冻结原因：'+esc(flags[r.pauseReason]||r.pauseReason)+'</div>':'')+'</div>'
    return '<div class="row"><div><strong>'+slotLabel+'</strong><p><span class="badge '+(r.exit?'bad':alerts.length?'warn':r.exit===0?'ok':'')+'">'+label+'</span></p><small>'+ (pending?'批次已用 '+duration((Date.now()-b.start)/1000):duration(r.seconds))+'</small></div>'+
-     gauge('API 调用',r.calls,100,18,'',r.secondPass?'同会话复核 '+fmt(r.secondPass.before)+' → '+fmt(r.calls)+' · '+note:note)+gauge('单次输入峰值',r.peakInput,250000,180000,'green','180K 交接')+
-     '<div><small>工具调用 / 返回</small><p><strong>'+fmt(r.tools)+' / '+fmt(r.toolResults)+'</strong></p><small>最近输入 '+fmt(r.lastInput)+'</small><br><small>'+(
+     gauge('API 调用',r.calls,100,18,'',r.sealedCalls!==undefined?'封存 '+fmt(r.sealedCalls)+' → '+fmt(r.calls)+' · '+note:r.secondPass?'同会话复核 '+fmt(r.secondPass.before)+' → '+fmt(r.calls)+' · '+note:note)+gauge('单次输入峰值',r.peakInput,250000,180000,'green','180K 交接')+
+     '<div><small>'+(r.emergency?'原封存':'')+'工具调用 / 返回</small><p><strong>'+fmt(r.tools)+' / '+fmt(r.toolResults)+'</strong></p><small>最近输入 '+fmt(r.lastInput)+'</small><br><small>'+(
         r.usageHealthy===true&&Number.isInteger(r.calls)&&Number.isInteger(r.peakInput)?
         '距保护停止 '+fmt(Math.max(0,86-r.calls))+' 次 / '+fmt(Math.max(0,225000-r.peakInput))+' 输入':'保护余量待核实')+
         '</small><br><small>'+(r.handoffExists?'交接文件存在':'交接文件待核验')+'</small></div>'+
-     '<div><small>提交变更</small><p><strong>'+fmt(r.changed)+' 个文件</strong></p><small>未提交 '+fmt(r.dirtyCount)+' 个 · 越界 '+fmt(r.outside)+' 个'+(r.supplemented?' · 补充审计':'')+'</small></div>'+
+     '<div><small>'+(r.emergency?'原封存':'')+'提交变更</small><p><strong>'+fmt(r.changed)+' 个文件</strong></p><small>未提交 '+fmt(r.dirtyCount)+' 个 · 越界 '+fmt(r.outside)+' 个'+(r.supplemented?' · 补充审计':'')+'</small></div>'+
      task+audit(r)+(r.rulesVerified?'<div class="issue">AGENTS.md 与 SKILL.md 校验一致'+(r.handoffReminded?' · 已提醒补写交接':'')+'</div>':'')+(r.completion?'<div class="issue">DSH 任务判断 · '+esc(({complete:'已完成',continue:'需要接续',blocked:'受阻',uncertain:'证据不足',pending:'等待 DSH 读交接',unknown:'缺少可用交接正文',notStarted:'未启动'})[r.completion.state]||'待核验')+' '+esc(r.completion.reason||'')+'</div>':'')+(r.error?'<div class="issue">'+esc([r.error.stage,r.error.code,r.error.message,r.error.details].filter(Boolean).join(' · '))+'</div>':'')+(alerts.length?'<div class="issue">⚠ '+alerts.map(f=>esc(flags[f]||f)).join(' · ')+'</div>':'')+'</div>'
  }).join('')||'通过插件启动任务后，这里会自动显示调用状态。'
  for(const el of template.content.querySelectorAll('details')){
@@ -138,10 +138,12 @@ function render(b,data){
  }
  $('rows').replaceChildren(template.content)
 }
-let lastHistory=0,busy=false,again=false
+let lastHistory=0,busy=false,again=false,lastReceipts,historyRequest=0
 async function historyChart(){
+ const ticket=++historyRequest
  try{
    const {recent,measured}=await api('/recent')
+   if(ticket!==historyRequest)return
    const max=Math.max(50,...recent.map(r=>r.calls))
    $('hist').textContent=recent.length+' 份记录 · '+recent.filter(r=>r.calls>=18).length+' 份达到 18 次 · '+recent.filter(r=>r.calls<18).length+' 份低于 18 次'
    $('bars').innerHTML=recent.length?'<em style="bottom:'+18/max*100+'%"></em>'+recent.reverse().map((r,i)=>'<div class="col '+(r.calls<18?'low':'')+'" title="调用 '+fmt(r.calls)+' 次 · 工具 '+fmt(r.tools)+' 次 · 输入峰值 '+fmt(r.peakInput)+'" style="height:'+Math.max(1,r.calls/max*100)+'%"><b>'+fmt(r.calls)+'</b><small>'+(i+1)+'</small></div>').join(''):'暂无会话'
@@ -157,7 +159,10 @@ async function historyChart(){
    })
    $('sample').textContent='虚线标记 18 次　·　'+clock(measured)+' 采样'
    lastHistory=Date.now()
- }catch{$('hist').textContent='历史数据暂不可用，请检查 Docker 和隔离区';$('bars').innerHTML='';$('sample').textContent=''}
+ }catch{if(ticket!==historyRequest)return;$('hist').textContent='历史数据暂不可用，请检查 Docker 和隔离区';$('bars').innerHTML='';$('sample').textContent=''}
+}
+function rollSummary(a,low=a.below18){
+ return ['目标 '+a.target,'已启动 '+a.started+' / '+a.total,'归档 '+a.verified,'失败 '+a.failed,'低于 18 次 '+low,'限流 '+a.limited,'已释放 '+a.released].join('　·　')
 }
 async function refresh(force=false,snapshot=null){
  if(busy){if(force)again=true;return}
@@ -167,6 +172,11 @@ async function refresh(force=false,snapshot=null){
    const payload=snapshot||await api('/batches')
    updateControls(payload)
    const {batches,limit,occupied,preparations=[]}=payload
+   const receipts=batches.filter(b=>b.repairVersion).map(b=>b.repairVersion).sort().join()
+   const changed=receipts!==lastReceipts
+   lastReceipts=receipts
+   const repairKey=[payload.repairRevision,receipts,limit,occupied].join('|')
+   if(force||repairKey!==lastEmergencyKey||Date.now()-lastEmergency>15000)void loadEmergency(repairKey)
    const phase={queued:'等待',source:'取源',workspace:'验证工作区',toolchain:'构建工具',complete:'已完成'}
    const label={pending:'进行中',ready:'已就绪',failed:'已停止',unknown:'待核实'}
    $('preparing').hidden=!preparations.length
@@ -183,6 +193,7 @@ async function refresh(force=false,snapshot=null){
    let b=selected||batches[0]
    if(remedyId!==b?.id){
      tracking=null
+     remedyRows.clear()
      remedyId=b?.id
      recovery=null
      $('remedyRows').replaceChildren()
@@ -196,7 +207,7 @@ async function refresh(force=false,snapshot=null){
      const a=group.report,t=a.tests
      $('rollState').textContent=!a.closed?'监看中':a.eligible?'已核验':a.eligible===false?'需复核':'正在汇总'
      $('rollState').className='badge '+(a.eligible?'ok':a.closed?'warn':'')
-     $('rollSummary').textContent=['目标 '+a.target,'已启动 '+a.started+' / '+a.total,'归档 '+a.verified,'失败 '+a.failed,'低于 18 次 '+a.below18,'限流 '+a.limited,'已释放 '+a.released].join('　·　')
+     $('rollSummary').textContent=rollSummary(a)
      $('rollTests').textContent=[group.ids.length+' 个批次',a.closed?'执行峰值 '+a.peak:'运行数按实时统计',a.collected?'合并 '+a.collected+' 项':'',t?'回归通过 '+t.passed+' / '+t.total+'，待办 '+t.todo:'',a.error||'',a.partial?'保留独立结果，未发布完整基线':'',a.published?'已更新隔离基线':''].filter(Boolean).join('　·　')
    }
    const options=[new Option('自动跟随最新批次',''),...batches.map(x=>new Option((x.layout?x.layout.groups+' 组并发 · ':x.progress?'第 '+x.progress.batch+' 批 · ':'')+x.project+' · '+date(x.start),x.id))]
@@ -206,7 +217,7 @@ async function refresh(force=false,snapshot=null){
    if(matches.length===1&&!$('remedy').hidden)$('inspectRemedy').click()
    else if(tracking)void trackTakeover(tracking)
    const catalog=force||Date.now()-lastCatalog>10000?workspaceList():null
-   const hist=force||Date.now()-lastHistory>48000?historyChart():null
+   const hist=force||changed||Date.now()-lastHistory>48000?historyChart():null
    if(hist)lastHistory=Date.now()
    let data
    if(group&&!selected){
@@ -217,10 +228,18 @@ async function refresh(force=false,snapshot=null){
        pause:items.find(i=>i.pause)?.pause,started:{executing:a.started},peaks:{executing:a.closed?a.peak:null}}
      b={...b,state:!a.closed?'pending':a.eligible===false?'needs_review':b.state}
    }else data=b?await api('/batch/'+b.id):{rows:[],measured:Date.now()}
-   if(!snapshot||lastBatch!==b?.id||lastData!==data.measured){render(b,data);lastBatch=b?.id;lastData=data.measured}
+   if(group&&!selected&&data.rows.some(r=>r.emergency)){
+     const low=data.rows.filter(r=>Number.isInteger(r.calls)&&r.calls<18).length
+     $('rollSummary').textContent=rollSummary(group.report,low)
+   }
+   if(!snapshot||changed||lastBatch!==b?.id||lastData!==data.measured){render(b,data);lastBatch=b?.id;lastData=data.measured}
+   if(b?.id===remedyId){
+     remedyRows=new Map(data.rows.filter(r=>!r.sourceBatch||r.sourceBatch===b.id).map(r=>[r.slot,r]))
+     refreshRemedyUsage()
+   }
    const offline=data.telemetry==='unavailable'
     if(!snapshot)$('activeCount').textContent=batches.filter(x=>x.active).length>1?'运行 —':'运行 '+data.rows.filter(r=>(r.executorRunning||r.running)&&!r.sealed).length
-   $('live').textContent=offline?'●　采集异常':preparations.some(p=>p.status==='pending')?'●　正在准备工作区':batches.some(x=>x.active&&x.state==='pending')?'●　有活动批次':'●　当前空闲'
+   $('live').textContent=offline?'●　采集异常':preparations.some(p=>p.status==='pending')?'●　正在准备工作区':payload.repairing?'●　修复中 '+payload.repairing+' 项':batches.some(x=>x.active&&x.state==='pending')?'●　有活动批次':'●　当前空闲'
    $('live').className='push'+(offline?' off':'')
    $('stamp').textContent='批次采样 '+clock(data.measured)+'　·　检查 '+clock(Date.now())
   $('error').textContent=offline?'隔离区统计暂不可用。当前仅显示本机派发记录。':data.pause?'批次冻结于 '+(data.pause.slot||'工作进程')+'：'+(flags[data.pause.reason]||data.pause.reason)+'；未启动槽位未重投。':''
@@ -240,7 +259,13 @@ if(location.port==='18734'){
  $('capacity').style.display='none'
  $('releaseTransport').style.display='none'
 }
-let remedyId,recovery,tracking
+let remedyId,recovery,tracking,remedyRows=new Map()
+function refreshRemedyUsage(){
+ for(const el of $('remedyRows').querySelectorAll('[data-usage]')){
+   const row=remedyRows.get(el.dataset.usage)
+   el.textContent=row?.emergency?'封存 '+fmt(row.sealedCalls)+' → 修复后 '+fmt(row.calls)+' 次':el.dataset.original
+ }
+}
 async function trackTakeover(info){
  if(!info||info.loading||info!==tracking||remedyId!==info.id)return
  info.loading=true
@@ -288,12 +313,15 @@ $('inspectRemedy').onclick=async()=>{
    const count=taken.filter(t=>t.takeoverAudit==='verified').length
    $('remedyMessage').textContent=next?'已有接手批次 '+next+'，已匹配 '+taken.length+' 项，其中 '+count+' 项通过 Git 审计。禁止重复派发。':
      result.receipt?'允许接续的原任务为 '+result.itemsToResume.join('、')+'。请先核实没有重复操作和未处理的外部影响。':
-     result.blocked==='ORIGINAL_SESSION_REQUIRED'?'原会话过短或用量未知。已阻止转为新会话。':'保留现场，暂不可接续。原因 '+result.blocked
+     result.blocked==='ORIGINAL_SESSION_REQUIRED'?'原封存记录过短或用量未知。接续权限仍按原封存审计判断，修复后的调用数见下方。':'保留现场，暂不可接续。原因 '+result.blocked
    const links=[]
    for(const t of result.items){
      const row=document.createElement('p')
      const label={verified:'Git 通过',review:'待复核',pending:'尚无终态'}
-     row.textContent=[t.slot,t.notStarted?'未启动':(t.calls??'未知')+' 次',t.issue||label[t.gitAudit]||''].filter(Boolean).join('　')
+     const usage=document.createElement('span')
+     usage.dataset.usage=t.slot
+     usage.dataset.original=t.notStarted?'未启动':(t.calls??'未知')+' 次'
+     row.append(t.slot+'　',usage,'　原封存 '+(t.issue||label[t.gitAudit]||''))
      if(t.takenBy){
        const cell=document.createElement('span')
        cell.textContent=' → '+t.takenBy+' · '+(label[t.takeoverAudit]||'待核实')
@@ -302,6 +330,7 @@ $('inspectRemedy').onclick=async()=>{
      }
      $('remedyRows').append(row)
    }
+   refreshRemedyUsage()
    if(next&&links.length){
      const matches=current.batches.filter(b=>result.successorId?b.id===result.successorId:b.id.startsWith(next))
      if(matches.length===1){
@@ -335,54 +364,99 @@ $('resumeRemedy').onclick=async()=>{
  refresh(true)
 }
 $('refresh').onclick=()=>refresh(true)
-async function loadEmergency(){
- $('emergencyMessage').textContent='读取封存会话问题清单…'
- try{
-   const data=await api('/emergency')
-   const items=data.items||[]
-   $('emergencyMessage').textContent='当前可原地修复 '+data.count+' 个封存槽位；并发占用 '+(data.occupied??'—')+' / '+(data.policy?.limit??'—')+'。封存对话保留 6 小时，原地修复结束后重新计时。到期删除对话容器，保留代码与审计。'
-   const box=$('emergencyRows');box.replaceChildren()
-   if(!items.length){const p=document.createElement('p');p.textContent='没有待修复的封存槽位。';box.append(p)}
-   for(const item of items.slice(0,40)){
-     const details=document.createElement('details');details.className='task'
-     const summary=document.createElement('summary')
-     summary.textContent=item.batch+' · '+item.slot+' · '+(item.calls??'?')+' 次 · '+(item.issues||[]).join('、')
-     details.append(summary)
+let lastEmergencyKey,lastEmergency=0,loadingEmergency=false,repeatEmergency
+function updateEmergencyItems(items){
+ const box=$('emergencyRows')
+ const existing=new Map([...box.querySelectorAll('details')].map(el=>[el.dataset.key,el]))
+ const wanted=new Set(items.map(item=>item.batchId+'|'+item.slot))
+ for(const [key,el] of existing)if(!wanted.has(key))el.remove()
+ if(!items.length){
+   if(!box.querySelector('p')){
+     const p=document.createElement('p');p.textContent='没有待核对的封存槽位。';box.append(p)
+   }
+   return
+ }
+ box.querySelector('p')?.remove()
+ for(const [i,item] of items.entries()){
+   const key=item.batchId+'|'+item.slot
+   let details=existing.get(key)
+   if(!details){
+     details=document.createElement('details');details.className='task';details.dataset.key=key
      const line=document.createElement('div');line.className='tools'
      const input=document.createElement('input')
      input.placeholder='可选续问，留空使用默认同会话续问';input.maxLength=8000
      input.style.flex='1';input.style.minWidth='0'
      const check=document.createElement('button');check.type='button';check.textContent='核对现场'
-     check.dataset.emergencyInspect=item.batchId+'|'+item.slot
+     check.dataset.emergencyInspect=key
      const run=document.createElement('button');run.type='button';run.textContent='同会话紧急修复'
-     run.dataset.emergencyRun=item.batchId+'|'+item.slot
-     line.append(input,check,run);details.append(line)
-     const small=document.createElement('small')
-     small.textContent='容器 '+item.container+' · 退出 '+item.exit+' · Git 审计 '+(item.gitAudit||'—')+' · 封存记录 '+(item.archived?'已归档':'待复核')
-     details.append(small)
-     box.append(details)
+     run.dataset.emergencyRun=key
+     line.append(input,check,run)
+     details.append(document.createElement('summary'),line,document.createElement('small'))
    }
+   const last=item.lastEmergency
+   const active=['reserved','launched'].includes(last?.phase)
+   const phase=last?repairLabel({...last,verified:item.verifiedRun===last.runId}):''
+   const count=item.sealedCalls!==undefined?'封存 '+fmt(item.sealedCalls)+' → 核验后 '+fmt(item.calls)+' 次':(item.calls??'?')+' 次'
+   details.querySelector('summary').textContent=[item.batch,item.slot,count,phase,(item.issues||[]).join('、')].filter(Boolean).join(' · ')
+   details.querySelector('small').textContent='容器 '+item.container+' · 原封存退出 '+item.exit+' · Git 审计 '+(item.gitAudit||'—')+' · '+(item.archived?'已归档':'待复核')
+   details.dataset.active=active?'1':'0'
+   for(const button of details.querySelectorAll('button'))button.disabled=active||details.dataset.posting==='1'
+   if(box.children[i]!==details)box.insertBefore(details,box.children[i]||null)
+ }
+}
+async function loadEmergency(key=lastEmergencyKey){
+ if(loadingEmergency){repeatEmergency={key};return}
+ loadingEmergency=true
+ try{
+   const data=await api('/emergency-view')
+   const items=data.items||[]
+   updateEmergencyItems(items)
    const runs=$('emergencyRuns');runs.replaceChildren()
-   for(const r of (data.runs||[]).slice(0,8)){
+   const recent=data.runs||[]
+   const active=recent.filter(r=>['reserved','launched'].includes(r.phase))
+   $('emergencySummary').textContent='待核对 '+items.length+' 个封存槽位 · 修复中 '+active.length+' 个 · 并发占用 '+(data.occupied??'—')+' / '+(data.policy?.limit??'—')+'。对话保留 6 小时，原地修复结束后重新计时。'
+   for(const r of [...active,...recent.filter(r=>!active.includes(r)).slice(0,8)]){
      const p=document.createElement('p');p.className='muted'
-     p.textContent=['修复 '+String(r.runId||'').slice(0,8),r.slot,r.phase,r.exit!=null?'exit '+r.exit:'',
-       r.callsBefore!=null?'调用 '+r.callsBefore+(r.callsAfter!=null?' → '+r.callsAfter:''):'',
-       r.sessionPreserved===false?'会话文件变化':'',r.outsideFiles?.length?'越界 '+r.outsideFiles.length+' 个文件':'',
+     const after=r.callsAfter??r.callsObserved
+     p.textContent=['修复 '+String(r.runId||'').slice(0,8),r.slot,repairLabel(r),r.exit!=null?'exit '+r.exit:'',
+       r.callsBefore!=null?'调用 '+r.callsBefore+(after!=null?' → '+after:''):'',
+       r.sessionPreserved===false?'会话文件变化':'',r.outsideCount?'越界 '+r.outsideCount+' 个文件':'',
        r.governorNote,r.note||''].filter(Boolean).join(' · ')
      runs.append(p)
    }
- }catch{$('emergencyMessage').textContent='无法读取封存会话清单。'}
+   const id=$('emergencyMessage').dataset.watch
+   const watched=id&&recent.find(r=>r.runId===id)
+   if(watched){
+     $('emergencyMessage').textContent=watched.slot+' · '+repairLabel(watched)
+     if(!active.includes(watched))delete $('emergencyMessage').dataset.watch
+   }
+   lastEmergencyKey=key
+   lastEmergency=Date.now()
+ }catch{
+   $('emergencySummary').textContent='修复状态更新失败，已有数据可能过期。'
+   lastEmergency=0
+ }finally{
+   loadingEmergency=false
+   if(repeatEmergency){const next=repeatEmergency;repeatEmergency=null;void loadEmergency(next.key)}
+ }
 }
-$('inspectEmergency').onclick=loadEmergency
+$('inspectEmergency').onclick=()=>loadEmergency()
 $('emergencyRows').addEventListener('click',async e=>{
  const btn=e.target.closest('button')
  if(!btn)return
  const key=btn.dataset.emergencyInspect||btn.dataset.emergencyRun
  if(!key)return
  const [batch,slot]=key.split('|')
- const input=btn.closest('details')?.querySelector('input')
+ const details=btn.closest('details')
+ if(details.dataset.active==='1'||details.dataset.posting==='1')return
+ const input=details.querySelector('input')
+ function posting(value){
+   details.dataset.posting=value?'1':'0'
+   for(const b of details.querySelectorAll('button'))b.disabled=value||details.dataset.active==='1'
+ }
+ delete $('emergencyMessage').dataset.watch
  if(btn.dataset.emergencyInspect){
-   btn.disabled=true
+   posting(true)
    $('emergencyMessage').textContent='核对 '+slot+' 的封存容器与会话现场…'
    try{
      const r=await accountPost('/emergency',{action:'inspect',batch,slot})
@@ -391,20 +465,25 @@ $('emergencyRows').addEventListener('click',async e=>{
        :('不可修复：'+(r.blocked||'未知')+(r.detail?' · '+r.detail:''))
      if(r.governorMatches===true||r.governorNote)$('emergencyMessage').textContent+=' · '+(r.governorNote||'预算脚本版本一致')
    }catch{$('emergencyMessage').textContent='现场核对失败，保留封存状态。'}
-   finally{btn.disabled=false}
+   finally{posting(false)}
    return
  }
  if(!confirm('确认在封存会话 '+batch.slice(0,12)+' · '+slot+' 内补发 codex exec resume？将沿用原账户并占用 1 个并发名额。'))return
- btn.disabled=true
+ posting(true)
  $('emergencyMessage').textContent='正在准备同会话续跑…'
  try{
    const r=await accountPost('/emergency',{action:'run',batch,slot,prompt:input?.value||undefined})
    $('emergencyMessage').textContent=r.ok
      ?('已启动同会话修复：run '+r.runId+'（调用 '+r.callsBefore+' 次起，占用 '+r.occupied+' / '+r.policy?.limit+'）。面板运行期间每 5 秒自动收尾并停止容器；若面板被关闭可用命令行 status '+r.runId+' --wait 收尾。')
      :('未启动：'+(r.code||'')+' '+(r.message||''))
-   if(r.ok)loadEmergency()
+   if(r.ok){
+     details.dataset.active='1'
+     $('emergencyMessage').dataset.watch=r.runId
+     await loadEmergency()
+     void refresh(true)
+   }
  }catch{$('emergencyMessage').textContent='未确认启动结果，先刷新清单再决定，禁止重复提交。'}
- finally{btn.disabled=false}
+ finally{posting(false)}
 })
 let timer,stream,lastBatch,lastData,current,dirtyLimit=false,saving=false
 let managing=false,chosen=null
@@ -517,7 +596,7 @@ function updateControls(x){
  $('limit').disabled=saving
  $('apply').disabled=saving||Number($('limit').value)===x.limit
  $('used').textContent='占用 '+x.occupied+' / '+x.limit
- if('running' in x)$('activeCount').textContent='运行 '+fmt(x.running)
+ if('running' in x)$('activeCount').textContent='运行 '+fmt(x.running)+(x.repairing?' · 修复 '+x.repairing:'')
  $('waiting').textContent='等待 '+fmt(x.queued)
  if(x.occupied>x.limit)$('message').textContent='正在降档，现有任务继续，名额降至上限以下后再启动新任务。'
 }

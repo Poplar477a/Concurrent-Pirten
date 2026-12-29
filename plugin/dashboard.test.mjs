@@ -6,6 +6,7 @@ import {mkdtempSync,rmSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createDashboard} from './dashboard.mjs'
+import {writeSidecar} from './sidecar.mjs'
 
 async function start(options={}){
  const state=mkdtempSync(join(tmpdir(),'pirten-dashboard-'))
@@ -118,6 +119,75 @@ test('emergency endpoint validates payloads and external mode limits POST routes
   assert.equal((await request(external.port,{method:'POST',path:'/emergency',headers,body:JSON.stringify({action:'list'})})).status,200)
   assert.equal((await request(external.port,{path:'/batches',headers:{'x-pirten-view':'1'}})).status,200)
  }finally{await external.close()}
+})
+
+for(const external of [false,true])test('repair usage refreshes warm dashboard and issue list without rewriting seal, external='+external,async t=>{
+ const {state,port,close}=await start({external})
+ t.after(close)
+ const batch='b'.repeat(64),slot='task7',head='a'.repeat(40),runId='1'.repeat(32)
+ const dir=join(state,batch)
+ mkdirSync(dir)
+ const save=(name,value)=>writeFileSync(join(dir,name),JSON.stringify(value))
+ save('plan.json',{key:'p'+batch.slice(0,15),head,account:'original',version:2,w:{project:'demo',tasks:[{slot}]}})
+ save('outcome.json',{status:'needs_review'})
+ const metrics={calls:6,peakInput:22000,lengthState:'short',commit:head,sealed:true,gitAudit:'review',flags:['below_18','audit_review']}
+ save(slot+'.final',{result:{slot,exit:0},metrics})
+ const original=readFileSync(join(dir,slot+'.final'))
+ async function get(path){
+   const res=await request(port,{path,headers:{'x-pirten-view':'1'}})
+   assert.equal(res.status,200)
+   return JSON.parse(res.body)
+ }
+ const row=async()=>(await get('/batch/'+batch)).rows[0]
+ assert.equal((await row()).calls,6)
+ assert((await get('/emergency')).items[0].issues.includes('below_18'))
+ const run={runId,batch,slot,phase:'done',createdAt:Date.now(),finishedAt:Date.now(),exit:0,
+   callsBefore:6,callsAfter:38,peakBefore:22000,peakAfter:42000,commitBefore:head,commitAfter:'c'.repeat(40),
+   commitsAdded:1,outsideFiles:[],sessionPreserved:true,handoffUpdated:true}
+ mkdirSync(join(state,'emergency'))
+ writeFileSync(join(state,'emergency',runId+'.json'),JSON.stringify(run))
+ // A terminal record alone must never promote unverified usage.
+ assert.equal((await row()).calls,6)
+ assert.equal((await get('/emergency')).runs[0].verified,false)
+ assert(writeSidecar(state,batch,slot,run))
+ const fixed=await row()
+ assert.equal(fixed.sealedCalls,6)
+ assert.equal(fixed.calls,38)
+ assert.equal(fixed.peakInput,42000)
+ assert.equal(fixed.lengthState,'ready')
+ assert.equal(fixed.gitAudit,'review')
+ assert.deepEqual(fixed.flags,['audit_review'])
+ assert.equal(fixed.repair.verified,true)
+ const inv=await get('/emergency-view')
+ assert.equal(inv.items[0].calls,38)
+ assert(!inv.items[0].issues.includes('below_18'))
+ assert(inv.items[0].issues.includes('audit_review'))
+ assert.equal(inv.runs[0].verified,true)
+ assert.equal(inv.runs[0].commitAfter,undefined)
+ assert.equal((await get('/emergency')).runs[0].commitAfter,run.commitAfter)
+ assert.equal((await get('/batches')).batches[0].emergencyUpdates,1)
+ // Replacement keeps the same number of receipts but changes the displayed total.
+ assert(writeSidecar(state,batch,slot,{...run,runId:'2'.repeat(32),callsBefore:38,callsAfter:44}))
+ assert.equal((await row()).calls,44)
+ assert.deepEqual(readFileSync(join(dir,slot+'.final')),original)
+})
+
+test('live monitor accounts for all 32 reserved slots including older records',async t=>{
+ const {state,port,close}=await start()
+ t.after(close)
+ const dir=join(state,'emergency')
+ mkdirSync(dir)
+ for(let i=0;i<34;i++){
+   const runId=i.toString(16).padStart(32,'0')
+   writeFileSync(join(dir,runId+'.json'),JSON.stringify({runId,phase:i<32?'reserved':'failed',createdAt:Date.now()+i,containerId:'placeholder'}))
+ }
+ const get=async path=>JSON.parse((await request(port,{path,headers:{'x-pirten-view':'1'}})).body)
+ const info=await get('/batches')
+ assert.equal(info.repairing,32)
+ assert.equal(info.occupied,32)
+ const compact=await get('/emergency-view')
+ assert.equal(compact.runs.filter(r=>r.phase==='reserved').length,32)
+ assert(compact.runs.every(r=>!Object.hasOwn(r,'containerId')))
 })
 
 test('events endpoint requires same-origin fetch metadata and streams retry header',async()=>{
