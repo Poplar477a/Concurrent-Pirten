@@ -217,16 +217,17 @@ def hook(home):
     return 0
 
 def hooks(tmp,standalone=False):
-    def command(action):
+    def command(action,filename="budget.py"):
         import shlex
-        argv=[sys.executable if standalone else 'python3','-I','-B',str(tmp/'budget.py'),action]
+        argv=[sys.executable if standalone else 'python3','-I','-B',str(tmp/filename),action]
         if os.name=='nt':
             if any(re.search(r'[&|<>^%!$"\x60\r\n]',s) for s in argv):raise ValueError('UNSAFE_HOOK_PATH')
             cmd=sp.list2cmdline(argv)
         else:cmd=' '.join(shlex.quote(s) for s in argv)
         return [{'hooks':[{'type':'command','command':cmd,'timeout':8}]}]
-    if standalone:return json.dumps({'hooks':{'PreToolUse':command('hook')}})
-    return json.dumps({'hooks':{'PreToolUse':command('hook'),'Stop':command('closeout')}})
+    events={'PreToolUse':command('hook'),'PostToolUse':command('hook','content_safety.py')}
+    if not standalone:events['Stop']=command('closeout')
+    return json.dumps({'hooks':events})
 
 
 if __name__=='__main__':

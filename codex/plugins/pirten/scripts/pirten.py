@@ -5,12 +5,13 @@ from contextlib import contextmanager
 from pathlib import Path
 import acceptance
 import retention
+from content_safety import SECRET, findings
+from provider_error import valid_failure
 
 HERE=Path(__file__).resolve().parent
 HOME=Path.home()/".pirten-codex"
 MODEL="gpt-6.3-astra"
 EFFORTS=("high","ultra")
-SECRET=re.compile(rb"(?i)\b(?:sk-|ghp_|github_pat_|AKIA|AIza)[\w-]{10,}|bearer\s+[\w.+/-]{14,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https?://[^/\s]+:[^/\s]+@|(?:api[_-]?key|password|client_secret|access_token)\s*[:=]\s*['\x22][^'\x22]{9,}")
 def check(ok,reason):
     if not ok: raise ValueError(reason)
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -125,8 +126,10 @@ def payload(data,job,slot,mode,smoke,out,provider="free",effort="high"):
         member.mode=mode
         member.size=len(b)
         target.addfile(member,io.BytesIO(b))
+    interpreter="python3" if mode=="docker" or os.name!="nt" else "python"
     prompt=("当前为独立执行槽 "+slot+"。只处理本任务，禁止再次派发或取源。先阅读 AGENTS 规则和 session-handoff 技能。"
         "交接文件为 HANDOFF-"+slot+".md，必须按技能填写五个 ## 数字. 标题及正文。工作结束后检查 git diff，禁止提交交接文件。"
+        "示例凭据统一用短文本 REDACTED，禁止输出真实凭据或仿真的密钥串。交接及独占报告完成后运行 "+interpreter+" ../content_safety.py 文件相对路径进行本地预检，命中时先脱敏再交付。"
         "\n目标 "+job["task"]+"\n独占文件 "+json.dumps(job["files"],ensure_ascii=False)+"\n验收 "+job["acceptance"])
     with tarfile.open(fileobj=out,mode="w|") as target:
         with tarfile.open(data,mode="r:") as source:
@@ -136,9 +139,9 @@ def payload(data,job,slot,mode,smoke,out,provider="free",effort="high"):
                     member.size=f.size
                     member.mode=f.mode&0o755
                     target.addfile(member,source.extractfile(f))
-        add("task.json",json.dumps(dict(slot=slot,prompt=prompt,files=job["files"],smoke=smoke,effort=effort,
+        add("task.json",json.dumps(dict(slot=slot,prompt=prompt,files=job["files"],smoke=smoke,effort=effort,contentPreflight=True,
                 sandbox="danger-full-access" if mode=="docker" else "workspace-write")).encode())
-        for name in ["budget.py","check_calls.py"]:add(name,(HERE/name).read_bytes())
+        for name in ["budget.py","check_calls.py","content_safety.py"]:add(name,(HERE/name).read_bytes())
         add("home/config.toml",worker_config(provider,effort))
         for name,dest in [("worker-AGENTS.md","AGENTS.md"),("worker-SKILL.md","skills/session-handoff/SKILL.md")]:
             text=(HERE/name).read_text(encoding="utf8").replace("{{SLOT}}",slot)
@@ -266,7 +269,7 @@ def execute(data,cfg,smoke,progress=None):
         local_engine()
         flags=["--pull=never","-i","--cap-drop=ALL","--security-opt=no-new-privileges",
             "--network","none" if smoke else "bridge","--pids-limit=512","--init","--entrypoint=python3",
-            cfg['image'],"-I","-B","-c",(HERE/"worker.py").read_text(encoding="utf8")]
+            cfg['image'],"-I","-B","-c",(HERE/"provider_error.py").read_text(encoding="utf8")+'\n'+(HERE/"worker.py").read_text(encoding="utf8")]
         request=None
         if smoke:
             args=['docker','run','--rm',*flags]
@@ -343,7 +346,9 @@ def replay_tree(repo,base,combined):
         return isolated("write-tree").decode().strip()
 
 def audit(repo,patch,owned,check_index=True):
-    check(patch and len(patch)<=4194304 and not SECRET.search(patch),"EMPTY_OR_SENSITIVE_PATCH")
+    check(bool(patch),"EMPTY_PATCH")
+    check(len(patch)<=4194304,"PATCH_TOO_LARGE")
+    check(not SECRET.search(patch),"SENSITIVE_PATCH")
     check(not re.search(rb"(?m)^(?:new file mode|new mode|deleted file mode) (?:120000|160000)",patch),"INVALID_MODE")
     stats=git(repo,"apply","--numstat","-z","-",content=patch)
     names=[s.split(b"\t",2)[2].decode() for s in stats.split(b"\0")[:-1]]
@@ -492,6 +497,10 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
                            lambda m:update(i,budget=m,calls=m["calls"],peak=m["peak"]))
             calls=result.get("calls",0)
             check(type(calls)==int and calls>=0,"BAD_USAGE")
+            if result.get('providerFailure') is not None:
+                check(valid_failure(result['providerFailure']),'BAD_PROVIDER_FAILURE')
+                update(i,providerFailure=result['providerFailure'])
+                result['error']=result.get('error') or result['providerFailure']['code']
             meter=None
             if result.get("budget"):
                 meter=safe_meter(result["budget"])
@@ -516,13 +525,16 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
                 write(HOME/"rate-limit.json",{"at":int(time.time())})
             body=result.get("body","")
             if SECRET.search(body.encode()):
+                update(i,handoffFindings=findings(body.encode()))
                 body=""
                 result["error"]=result.get("error") or "SENSITIVE_HANDOFF"
             (batch/(slot+".md")).write_text(body,encoding="utf8")
             if result.get("error"):stop.set()
             update(i,calls=calls,peak=result.get("peak",0),short=not smoke and calls<18,note=sha(body.encode()),handoffExists=bool(body.strip()))
+            if result.get('error'):update(i,workerError=result['error'])
             if not result.get("patch"):raise ValueError(result.get("error") or "NO_PATCH")
             patch=base64.b64decode(result["patch"],validate=True)
+            if len(patch)<=4194304 and SECRET.search(patch):update(i,patchFindings=findings(patch))
             changed=audit(repo,patch,job["files"],check_index=False)
             (batch/(slot+".patch")).write_bytes(patch)
             update(i,changed=changed,patch=sha(patch))
@@ -660,7 +672,10 @@ def records(repo,state,args,cfg=None):
         check(item['state']=='blocked' or item.get('short'),'REPAIR_NOT_NEEDED')
         check(retention.seal_path(HOME,ref).is_file(),'NO_SEALED_SESSION')
         meter=item.get('budget') or {}
-        check(item.get('error') not in ('RATE_LIMIT','AUTH_DENIED','RULES_CHANGED','SENSITIVE_HANDOFF','OUTSIDE_OWNERSHIP')
+        check(not (item.get('providerFailure') or {}).get('code')=='UPSTREAM_CREDENTIAL_REJECTED'
+              and item.get('error')!='UPSTREAM_CREDENTIAL_REJECTED'
+              and item.get('workerError')!='UPSTREAM_CREDENTIAL_REJECTED','REPAIR_CREDENTIAL_REVIEW')
+        check(item.get('error') not in ('RATE_LIMIT','AUTH_DENIED','RULES_CHANGED','SENSITIVE_HANDOFF','SENSITIVE_PATCH','OUTSIDE_OWNERSHIP')
               and type(ref['calls']) is int and 0<ref['calls']<86 and type(ref['peak']) is int and 0<ref['peak']<225000
               and meter.get('calls')==ref['calls'] and meter.get('peak')==ref['peak']
               and meter.get('pendingTools')==meter.get('unmatchedTools')==0,'REPAIR_NOT_ALLOWED')
@@ -705,7 +720,7 @@ def records(repo,state,args,cfg=None):
                 "baseChanged":head(repo)!=report["base"],"parent":report.get("parent"),
                 "remaining":report.get("remaining",0),"dependencies":report.get("dependencies",[]),
                 "currentItems":report.get("currentItems"),"originBatch":report.get("originBatch",key),
-                "evidence":[{k:t.get(k) for k in ("state","error","budget","changed","patch","handoffExists","short","acceptance","files","sessionRecorded","sealedAt")} for t in report["tasks"]]}
+                "evidence":[{k:t.get(k) for k in ("state","error","workerError","providerFailure","handoffFindings","patchFindings","budget","changed","patch","handoffExists","short","acceptance","files","sessionRecorded","sealedAt")} for t in report["tasks"]]}
     check(action in ("apply","verify"),"UNEXPECTED_ACTION")
     check(not report.get("applied") and report.get("pendingReview"),"UNSETTLED")
     check((batch/"read.json").exists() and read(batch/"read.json")==args.receipt==proof,"READ_HANDOFF")

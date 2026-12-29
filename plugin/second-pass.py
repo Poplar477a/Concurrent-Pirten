@@ -17,6 +17,7 @@ def review(work,home,tmp,expected_commit,expected_config,calls):
     require(work==Path.cwd() and work.resolve()==work and home.resolve()==home and tmp.resolve()==tmp)
     require(1<=calls<18 and checked(tmp/'exit.code').read_text().strip()=='0')
     pinned=[home/'config.toml',home/'hooks.json',tmp/'budget.py',home/'AGENTS.md',home/'skills/session-handoff/SKILL.md',tmp/'assignment.txt']
+    if (tmp/'content_safety.py').exists():pinned.append(tmp/'content_safety.py')
     require(sha(b''.join(checked(f).read_bytes() for f in pinned))==expected_config)
     require(not (work/'.codex').exists() and not (work/'.agents').exists())
     def git(*args):

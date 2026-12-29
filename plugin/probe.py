@@ -1,6 +1,7 @@
 import sys, json, subprocess, hashlib, re
 from pathlib import Path
 from session_metrics import usage
+from provider_error import classify_stderr, terminal_error
 
 def git(root,*args):
     return subprocess.check_output(["git","--no-optional-locks","-C",str(root),*args],
@@ -119,20 +120,19 @@ def apply_budget(row,gov,capture):
         row['usageHealthy']=bool(complete and gov.get('usageHealthy') is True)
 
 def classify_error(line,row):
-    # Store only normalized categories. Tool output is not transport evidence.
-    text=line.lower().strip()
-    if not text.startswith((b'error:',b'reconnecting',b'warning:')):return
-    status=re.search(rb'(?:\bhttp(?:/[0-9.]+)?|\bstatus(?: code)?|^error:)\s*[:=]?\s*([45]\d\d)\b',text)
-    if status:
-        code=int(status[1])
-        if row.get('providerDenied') in (401,403,429):return
-        row['providerDenied']=code
-        delay=re.search(rb'retry[-_ ]after[ =:]+(\d{1,6})\b',text)
+    # Preserve transport diagnostics and Retry-After without returning raw text.
+    failure=classify_stderr(line)
+    if not failure:return
+    previous=row.get('providerFailure') or {}
+    if previous.get('code') not in ('RATE_LIMIT','AUTH_DENIED') or failure['code']=='RATE_LIMIT':
+        row['providerFailure']=failure
+    status=failure.get('status')
+    if status and row.get('providerDenied') not in (401,403,429):
+        row['providerDenied']=status
+        delay=re.search(rb'retry[-_ ]after[ =:]+(\d{1,6})\b',line.lower())
         if delay:row['retryAfter']=int(delay[1])
-    if text.startswith(b'error:'):
-        if b'decoding response body' in text:row['streamFailure']='DECODE'
-        elif b'error sending request' in text:row['streamFailure']='SEND'
-        elif b'stream disconnected before completion' in text:row['streamFailure']='DISCONNECTED'
+    stream={'STREAM_DECODE':'DECODE','STREAM_SEND':'SEND','STREAM_DISCONNECTED':'DISCONNECTED'}.get(failure['code'])
+    if stream:row['streamFailure']=stream
 
 def main():
     project,branch,key,base,*slots=sys.argv[1:]
@@ -193,6 +193,10 @@ def main():
                 with err.open("rb") as log:
                     log.seek(max(0,err.stat().st_size-131072))
                     for line in log.read().splitlines():classify_error(line,row)
+            terminal=terminal_error(home/(key+'-'+slot))
+            if terminal and (row.get('providerFailure') or {}).get('code') not in ('RATE_LIMIT','AUTH_DENIED'):
+                row['providerFailure']=terminal
+                if terminal.get('status'):row['providerDenied']=terminal['status']
             row["gitVerified"]=False
             if (wt/".git").exists():
                 row["branch"]=git(wt,"branch","--show-current")

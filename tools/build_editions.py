@@ -19,6 +19,7 @@ WEB = ('codex-web.mjs', 'panel-http.mjs', 'dashboard.html', 'view.js')
 PLUGIN = ('LICENSE', '.codex-plugin/plugin.json', 'profiles/docker.json', 'profiles/local.json',
           'profiles/worker.toml', 'scripts/acceptance.py', 'scripts/budget.py', 'scripts/check_calls.py',
           'scripts/pirten.py', 'scripts/retention.py', 'scripts/session-policy.json', 'scripts/project-check.py', 'scripts/network-check.py', 'scripts/public_source.py', 'scripts/worker.py',
+          'scripts/provider_error.py', 'scripts/content_safety.py',
           'scripts/worker-AGENTS.md', 'scripts/worker-SKILL.md', 'skills/pirten/SKILL.md', 'skills/pirten/START.md')
 
 

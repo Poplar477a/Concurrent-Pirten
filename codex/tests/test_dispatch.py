@@ -408,6 +408,74 @@ class Test(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"FILE_OVERLAP"):
                 p.schedule(dict(tasks=[tasks[0],dict(tasks[1],files=files)]),32)
         with self.assertRaisesRegex(ValueError,"TASK_DUPLICATE"):p.schedule(dict(tasks=[tasks[0]]*2),32)
+    def test_sensitive_patch_is_rejected_without_staging_or_returning_content(self):
+        original=p.git(self.repo,'write-tree')
+        sample=b'api_key = "'+b'x'*20+b'"'
+        f=self.repo/'validation.py'
+        f.write_bytes(sample+b'\n')
+        diff=p.git(self.repo,'diff','--binary')
+        f.write_bytes(b'a\n')
+        self.result['patch']=base64.b64encode(diff).decode()
+        self.plan['tasks'].pop()
+        task=self.dispatch()[0]
+        self.assertEqual((task['state'],task['error']),('blocked','SENSITIVE_PATCH'))
+        self.assertIn('credential_assignment',[r['rule'] for r in task['patchFindings']])
+        self.assertNotIn(sample.decode(),p.json.dumps(task))
+        self.assertEqual(p.git(self.repo,'write-tree'),original)
+        self.assertFalse(list(p.HOME.glob('*/run-*/task1.patch')))
+
+    def test_sensitive_handoff_is_removed_and_still_blocks_a_safe_patch(self):
+        self.result['body']='api_key = "'+'x'*20+'"'
+        self.plan['tasks'].pop()
+        task=self.dispatch()[0]
+        self.assertEqual(task['error'],'SENSITIVE_HANDOFF')
+        self.assertEqual(task['state'],'blocked')
+        self.assertFalse(task['handoffExists'])
+        self.assertEqual(task['handoffFindings'],[dict(rule='credential_assignment',line=1)])
+        self.assertEqual(next(p.HOME.glob('*/run-*/task1.md')).read_text(),'')
+
+    def test_source_scan_rejects_sensitive_snapshot_and_accepts_redacted_one(self):
+        f=self.repo/'validation.py'
+        f.write_bytes(b'api_key = "'+b'x'*20+b'"\n')
+        p.git(self.repo,'add','validation.py')
+        self.commit()
+        with self.assertRaisesRegex(ValueError,'SENSITIVE_SOURCE'):p.snapshot(self.repo,p.head(self.repo))
+        f.write_bytes(b'api_key = "REDACTED"\n')
+        p.git(self.repo,'add','validation.py')
+        self.commit()
+        self.assertTrue(p.snapshot(self.repo,p.head(self.repo)))
+
+    def test_distinct_empty_size_and_sensitive_patch_errors(self):
+        for data,expected in ((b'','EMPTY_PATCH'),(b'0'*4194305,'PATCH_TOO_LARGE'),
+                              (b'Bearer '+b'x'*20,'SENSITIVE_PATCH')):
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(ValueError,expected):p.audit(self.repo,data,['validation.py'])
+
+    def test_upstream_failure_survives_a_later_patch_rejection(self):
+        failure=dict(code='UPSTREAM_CREDENTIAL_REJECTED',status=400,source='task_complete',retryable=False)
+        self.result.update(error=failure['code'],providerFailure=failure,patch=base64.b64encode(b'invalid patch').decode())
+        self.plan['tasks'].pop()
+        task=self.dispatch()[0]
+        self.assertEqual(task['providerFailure'],failure)
+        self.assertEqual(task['workerError'],failure['code'])
+        self.assertEqual(task['state'],'blocked')
+        evidence=self.call('handoff')['evidence'][0]
+        self.assertEqual(evidence['providerFailure'],failure)
+
+    def test_invalid_provider_metadata_is_rejected(self):
+        self.result['providerFailure']=dict(code='UPSTREAM_CREDENTIAL_REJECTED',message='private')
+        self.plan['tasks'].pop()
+        task=self.dispatch()[0]
+        self.assertEqual(task['error'],'BAD_PROVIDER_FAILURE')
+        self.assertNotIn('providerFailure',task)
+
+    def test_valid_provider_rejection_alone_blocks_an_otherwise_safe_result(self):
+        failure=dict(code='UPSTREAM_CREDENTIAL_REJECTED',status=400,source='task_complete',retryable=False)
+        self.result['providerFailure']=failure
+        self.plan['tasks'].pop()
+        task=self.dispatch()[0]
+        self.assertEqual((task['state'],task['error']),('blocked',failure['code']))
+
     def test_transport(self):
         import worker
         for text,code in [(b"status code 524","HTTP_524"),(b"status 429","RATE_LIMIT"),

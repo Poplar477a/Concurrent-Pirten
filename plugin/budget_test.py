@@ -17,7 +17,9 @@ class Budget(unittest.TestCase):
             (b'ERROR: failed at line 429',{}),(b'tool: error sending request',{})]:
             row={}
             classify_error(line,row)
+            failure=row.pop("providerFailure",None)
             self.assertEqual(row,expected)
+            if expected:self.assertIsNotNone(failure)
     def test_probe_session_metadata(self):
         from probe import session_id
         with tempfile.TemporaryDirectory() as tmp:

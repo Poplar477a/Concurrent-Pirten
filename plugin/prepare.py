@@ -64,6 +64,7 @@ handoff.write_text(p['handoff'])
 (tmp/'prompt').write_text(p['prompt'])
 governor=tmp/'budget.py'
 governor.write_text(p['budget'])
+(tmp/'content_safety.py').write_text(p['contentSafety'],encoding='utf8')
 import runpy
 (home/'hooks.json').write_text(runpy.run_path(str(governor))['hooks'](tmp))
 runtime=Path('/opt/pirten-runtime')
@@ -113,5 +114,5 @@ if git(wt,'status','--porcelain') or not (runtime/'check_calls.py').is_file():
     sys.exit(43)
 
 
-pinned=[home/'config.toml',home/'hooks.json',governor,agents_file,skill_file,tmp/'assignment.txt']
+pinned=[home/'config.toml',home/'hooks.json',governor,agents_file,skill_file,tmp/'assignment.txt',tmp/'content_safety.py']
 print(hashlib.sha256(b''.join(f.read_bytes() for f in pinned)).hexdigest())

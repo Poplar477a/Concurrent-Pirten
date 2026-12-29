@@ -408,7 +408,7 @@ test('resume launcher reads its own exit status, not the first pass receipt',asy
 })
 
 test('isolated worktree reads only the terminal per-slot regular handoff, never a shared or linked file',async()=>{
- const source=fs.readFileSync(new URL('./probe.py',import.meta.url),'utf8').replace('from session_metrics import usage','').split('def main():')[0]
+ const source=fs.readFileSync(new URL('./probe.py',import.meta.url),'utf8').replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error','').split('def main():')[0]
  await dockerShell('python3 -I -B -',source+String.raw`
 import tempfile,os
 with tempfile.TemporaryDirectory() as d:
@@ -450,7 +450,7 @@ test('real CLI receives both worker instructions and writes missing handoff on o
  w.tasks[0].slot='task1'
  const t=compile(w)[0]
  const source=name=>fs.readFileSync(new URL(name,import.meta.url),'utf8').replaceAll('\r\n','\n')
- const data={...location('a'.repeat(64),t.slot),...workerRules(t.slot),...t,project:w.project,provider:'free',probe:source('probe.py').split('def main():')[0].replace('from session_metrics import usage',''),prepare:source('prepare.py'),budget:source('budget.py'),runner:source('slot.sh')}
+ const data={...location('a'.repeat(64),t.slot),...workerRules(t.slot),...t,project:w.project,provider:'free',probe:source('probe.py').split('def main():')[0].replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error',''),prepare:source('prepare.py'),budget:source('budget.py'),contentSafety:source('content_safety.py'),runner:source('slot.sh')}
  const result=await dockerShell('python3 -I -B -c '+quote(source('verify-worker.py')),JSON.stringify(data),{timeout:65000,pids:512})
  const row=JSON.parse(result.stdout)
  assert.equal(row.rulesHash,data.rulesHash)

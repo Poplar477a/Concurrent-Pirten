@@ -1,0 +1,144 @@
+"""Classify CLI provider failures without exposing messages or request contents."""
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+LIMIT = 262144
+CODES = {'UPSTREAM_CREDENTIAL_REJECTED', 'RATE_LIMIT', 'AUTH_DENIED', 'STREAM_DECODE',
+         'STREAM_SEND', 'STREAM_DISCONNECTED', 'NETWORK_DNS', 'NETWORK_TLS', 'NETWORK_CONNECT'}
+
+
+def message_failure(value, source):
+    if isinstance(value, dict):
+        try:
+            text = json.dumps(value, ensure_ascii=False)[:LIMIT]
+        except (ValueError, TypeError, RecursionError):
+            return None
+    elif isinstance(value, str):
+        text = value[:LIMIT]
+    else:
+        return None
+    folded = text.casefold()
+    statuses = re.findall(r'(?:\bhttp(?:/[0-9.]+)?|\bstatus(?: code)?[\"\']?|^error:)\s*[:=]?\s*([45][0-9]{2})\b', folded)
+    status = int(statuses[-1]) if statuses else None
+    # CLI terminal errors can wrap the provider JSON inside a message string.
+    node = value
+    for _ in range(5):
+        if isinstance(node, str):
+            try:
+                node = json.loads(node[:LIMIT])
+            except (ValueError, RecursionError):
+                break
+        elif isinstance(node, dict):
+            number = node.get('status')
+            if type(number) is int and 400 <= number <= 599:
+                status = number
+            node = node.get('message', node.get('error'))
+        else:
+            break
+    if status == 429 or 'rate_limit_exceeded' in folded or 'too many requests' in folded:
+        code, status = 'RATE_LIMIT', 429
+    elif status in (401, 403):
+        code = 'AUTH_DENIED'
+    elif (('疑似真实密钥' in text or '疑似真实凭据' in text) and ('拦截' in text or '拒绝' in text)
+          or 'credential' in folded and any(x in folded for x in ('credential_filter', 'credentials detected', 'credential detected'))):
+        code = 'UPSTREAM_CREDENTIAL_REJECTED'
+    elif status:
+        code = 'HTTP_' + str(status)
+    else:
+        pairs = [('decoding response body', 'STREAM_DECODE'),
+                 ('failed to lookup address', 'NETWORK_DNS'), ('dns error', 'NETWORK_DNS'),
+                 ('name or service not known', 'NETWORK_DNS'), ('certificate', 'NETWORK_TLS'),
+                 ('tls', 'NETWORK_TLS'), ('connection refused', 'NETWORK_CONNECT'),
+                 ('network is unreachable', 'NETWORK_CONNECT'), ('error sending request', 'STREAM_SEND'),
+                 ('stream disconnected before completion', 'STREAM_DISCONNECTED')]
+        code = next((code for needle, code in pairs if needle in folded), None)
+    return dict(code=code, status=status, source=source, retryable=False) if code else None
+
+
+def classify_stderr(tail):
+    result = None
+    for line in tail[-LIMIT:].splitlines():
+        line = re.sub(rb'\x1b\[[0-9;]*m', b'', line).strip()
+        if not line.lower().startswith((b'error:', b'warning:', b'reconnecting')):
+            continue
+        row = message_failure(line.decode('utf8', 'replace'), 'stderr')
+        if row and (result is None or result['code'] not in ('RATE_LIMIT', 'AUTH_DENIED', 'UPSTREAM_CREDENTIAL_REJECTED')):
+            result = row
+        if row and row['code'] == 'RATE_LIMIT':
+            return row
+    return result
+
+
+def ledger_file(home):
+    paths = (Path(home)/'sessions').rglob('*.jsonl')
+    path = next(paths, None)
+    if path is None or next(paths, None) is not None or path.resolve() != path:
+        return None
+    info = path.stat()
+    return path if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 else None
+
+
+def terminal_checkpoint(home):
+    try:
+        path = ledger_file(home)
+        if path is not None:
+            info = path.stat()
+            return str(path), info.st_dev, info.st_ino, info.st_size
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def terminal_error(home, checkpoint=None):
+    # Only inspect this turn's terminal event. Never classify tool output or an older turn.
+    try:
+        path = ledger_file(home)
+        if path is None:
+            return None
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(path, flags), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return None
+            start = 0
+            if checkpoint is not None:
+                if checkpoint[:3] != (str(path), info.st_dev, info.st_ino) or checkpoint[3] > info.st_size:
+                    return None
+                start = checkpoint[3]
+            offset = max(start, info.st_size - LIMIT)
+            stream.seek(offset)
+            if offset > start:
+                stream.readline(LIMIT + 1)
+            result = None
+            # Bound the read to the observed file size even if the CLI appends.
+            remaining = max(0, info.st_size - stream.tell())
+            for line in stream.read(min(remaining, LIMIT)).splitlines(keepends=True):
+                if not line.endswith(b'\n') or len(line) > LIMIT:
+                    continue
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeError):
+                    continue
+                if not isinstance(row, dict) or row.get('type') != 'event_msg':
+                    continue
+                payload = row.get('payload')
+                if not isinstance(payload, dict):
+                    continue
+                if payload.get('type') == 'task_started':
+                    result = None
+                elif payload.get('type') == 'task_complete':
+                    result = message_failure(payload.get('error'), 'task_complete')
+            return result
+    except (OSError, ValueError, TypeError, RuntimeError, RecursionError):
+        return None
+
+
+def valid_failure(row):
+    return (isinstance(row, dict) and set(row) == {'code', 'status', 'source', 'retryable'}
+            and isinstance(row['code'], str)
+            and (row['code'] in CODES or re.fullmatch(r'HTTP_[45][0-9]{2}', row['code']))
+            and (row['status'] is None or type(row['status']) is int and 400 <= row['status'] <= 599)
+            and row['source'] in ('stderr', 'task_complete') and row['retryable'] is False)

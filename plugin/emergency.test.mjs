@@ -92,6 +92,18 @@ test('sealed issues classify failures and short sessions',()=>{
  assert(sealedIssues({...healthy,released:true},0).includes('released'))
 })
 
+test('explicit upstream credential rejection stops emergency before starting a container',async t=>{
+ const fix=makeState()
+ t.after(()=>rmSync(fix.state,{recursive:true,force:true}))
+ const file=join(fix.dir,'task7.final'),final=JSON.parse(fs.readFileSync(file,'utf8'))
+ final.metrics.providerFailure={code:'UPSTREAM_CREDENTIAL_REJECTED',status:400,source:'task_complete',retryable:false}
+ fs.writeFileSync(file,JSON.stringify(final))
+ const {ctx,deps}=fakeBackend(fix)
+ await assert.rejects(()=>runEmergency({state:fix.state,batch:fix.id,slot:'task7',deps}),{code:'REPAIR_CREDENTIAL_REVIEW'})
+ assert.equal(ctx.starts,0)
+ assert.equal(ctx.launches.length,0)
+})
+
 test('emergency prompt and validation stay bounded and same-session',()=>{
  const text=validatePrompt('  请继续完成原任务并补充测试。\r\n不要新建会话。  ')
  assert(text.includes('不要新建会话'))

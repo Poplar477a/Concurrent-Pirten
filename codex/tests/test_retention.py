@@ -192,6 +192,26 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual((parent['batch'], parent['callsBefore']), (key, 3))
         self.assertEqual([job['files'] for job in plan['tasks']], [['archive.py']])
         self.assertEqual(p.read(batch/'status.json'), report)
+        # Explicit policy rejection must stop before a container or seal is used.
+        before_commands=list(self.commands)
+        for field,value in [('error','UPSTREAM_CREDENTIAL_REJECTED'),
+                            ('workerError','UPSTREAM_CREDENTIAL_REJECTED'),
+                            ('providerFailure',dict(code='UPSTREAM_CREDENTIAL_REJECTED',status=400,
+                                                    source='task_complete',retryable=False))]:
+            old=dict(task)
+            task[field]=value
+            report['tasks'][-1]=task
+            p.write(batch/'status.json',report)
+            args.receipt=p.records(self.home,state,Namespace(action='handoff',batch=key))['receipt']
+            with self.assertRaisesRegex(ValueError,'REPAIR_CREDENTIAL_REVIEW'):
+                p.records(self.home,state,args,cfg)
+            self.assertEqual(self.commands,before_commands)
+            self.assertNotIn('usedBy',r.read(self.record))
+            run.assert_called_once()
+            task.clear()
+            task.update(old)
+        p.write(batch/'status.json',report)
+        args.receipt=p.records(self.home,state,Namespace(action='handoff',batch=key))['receipt']
         child_key = 'run-'+'8'*32
         child_dir = state/child_key
         child_dir.mkdir()

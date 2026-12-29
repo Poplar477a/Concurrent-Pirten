@@ -2,6 +2,11 @@
 import base64, hashlib, json, os, re, shutil, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
+# Docker embeds the trusted classifier. Local execution loads the bundled copy.
+if "__file__" in globals():
+    _classifier=Path(__file__).resolve().with_name("provider_error.py")
+    exec(compile(_classifier.read_bytes(),str(_classifier),"exec"),globals())
+
 def check(ok, code):
     if not ok:
         raise ValueError(code)
@@ -20,26 +25,15 @@ def extract(data, root):
                 dest.chmod(0o755)
 
 def failure(tail):
-    # Keep the category, never return request bodies or raw client diagnostics.
-    reason=None
-    for line in tail.lower().splitlines():
-        text=line.strip()
-        if not text.startswith((b"error:",b"reconnecting",b"warning:")):continue
-        status=re.search(rb"(?:\bhttp(?:/[0-9.]+)?|\bstatus(?: code)?|^error:)\s*[:=]?\s*([45]\d\d)\b",text)
-        if status:
-            code=int(status[1])
-            if code==429:return "RATE_LIMIT"
-            if code in (401,403):return "AUTH_DENIED"
-            reason="HTTP_"+str(code)
-        elif b"too many requests" in text or b"rate_limit_exceeded" in text:return "RATE_LIMIT"
-        elif text.startswith(b"error:") and not reason:
-            if b"decoding response body" in text:reason="STREAM_DECODE"
-            elif b"dns error" in text or b"failed to lookup address" in text or b"name or service not known" in text:reason="NETWORK_DNS"
-            elif b"certificate" in text or b"tls" in text:reason="NETWORK_TLS"
-            elif b"connection refused" in text or b"network is unreachable" in text:reason="NETWORK_CONNECT"
-            elif b"error sending request" in text:reason="STREAM_SEND"
-            elif b"stream disconnected before completion" in text:reason="STREAM_DISCONNECTED"
-    return reason
+    row=classify_stderr(tail)
+    return row['code'] if row else None
+
+def execution_error(current, provider_failure, exitcode):
+    reason=provider_failure['code'] if provider_failure else None
+    if reason and current in (None,'TOOL_RESULT_PENDING','TELEMETRY_UNAVAILABLE',
+                              'PROGRESS_TIMEOUT','USAGE_TIMEOUT','NO_NEW_USAGE','SESSION_ID_MISSING'):
+        current=reason
+    return current or ('CODEX_EXIT_'+str(exitcode) if exitcode else None)
 
 def final_budget(meter,stopped):
     # Drain complete records after exit, but never overwrite the live stop with
@@ -104,6 +98,7 @@ def process(root,resume=None):
     check(re.fullmatch(r"codex-cli [\w.+-]+",version),"CODEX_VERSION")
     hookfile=home/"hooks.json"
     pinned=[root/"task.json",root/"budget.py",root/"check_calls.py",home/"config.toml",home/"AGENTS.md",home/"skills/session-handoff/SKILL.md"]
+    if task.get('contentPreflight'):pinned.append(root/'content_safety.py')
     def digest():
         h=hashlib.sha256(base.encode())
         for path in pinned:
@@ -119,6 +114,7 @@ def process(root,resume=None):
     Meter,hooks=budget['Meter'],budget['hooks']
     meter=Meter(home,effort=task.get("effort","high"))
     error=None
+    provider_failure=None
     sid=None
     if task["smoke"]:
         (work/task["files"][0]).write_text("offline check\n",encoding="ascii")
@@ -158,6 +154,7 @@ def process(root,resume=None):
         with tempfile.TemporaryFile() as prompt, tempfile.TemporaryFile() as log:
             prompt.write(instruction.encode())
             prompt.seek(0)
+            terminal_start=terminal_checkpoint(home)
             proc=sp.Popen(args,env=child,stdin=prompt,stdout=sp.DEVNULL,stderr=log,
                           start_new_session=os.name!="nt")
             deadline=time.monotonic()+2100
@@ -192,11 +189,8 @@ def process(root,resume=None):
             if digest()!=proof:error="RULES_CHANGED"
             if resume and meter.calls<=resume['calls']:error=error or 'NO_NEW_USAGE'
             log.seek(max(0,log.tell()-65536))
-            reason=failure(log.read())
-            if reason=="RATE_LIMIT":error=reason
-            elif proc.returncode:
-                if reason and error in (None,"TOOL_RESULT_PENDING","TELEMETRY_UNAVAILABLE","PROGRESS_TIMEOUT","USAGE_TIMEOUT"):error=reason
-                error=error or "CODEX_EXIT_"+str(proc.returncode)
+            provider_failure=terminal_error(home,terminal_start) or classify_stderr(log.read())
+            error=execution_error(error,provider_failure,proc.returncode)
     body=""
     if note.is_file() and not note.is_symlink() and note.stat().st_nlink==1 and note.stat().st_size<=32768:
         try:body=note.read_text(encoding="utf8")
@@ -209,7 +203,7 @@ def process(root,resume=None):
     git("reset","-q",base,"--",handoff)
     diff=git("diff","--cached","--binary","--no-ext-diff","--no-textconv","--no-renames",base,"--")
     check(len(diff)<=4*1024*1024,"PATCH_TOO_LARGE")
-    return dict(version=version,budget=meter.receipt('offline' if task['smoke'] else final_stage),calls=meter.calls,peak=meter.peak,error=error,body=body,
+    return dict(version=version,budget=meter.receipt('offline' if task['smoke'] else final_stage),calls=meter.calls,peak=meter.peak,error=error,providerFailure=provider_failure,body=body,
                 patch=base64.b64encode(diff).decode())
 
 if __name__=="__main__":

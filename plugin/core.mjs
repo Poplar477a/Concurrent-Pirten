@@ -89,7 +89,7 @@ export async function probe(projectName,key='',base='',slots=[],cid,capture=fals
  const child=run('docker.exe',['exec','-i',target,'python3','-',projectName,branchFor(projectName),key,base,...slots,...(capture?['--handoff']:[])],{windowsHide:true,timeout:45000,maxBuffer:2e6})
  child.child.stdin.on('error',()=>{})
  const source=file=>fs.readFileSync(new URL(file,import.meta.url),'utf8')
- child.child.stdin.end(source('./probe.py').replace('from session_metrics import usage',()=>source('./session_metrics.py')))
+ child.child.stdin.end(source('./probe.py').replace('from session_metrics import usage',()=>source('./session_metrics.py')).replace('from provider_error import classify_stderr, terminal_error',()=>source('./provider_error.py')))
  return JSON.parse((await child).stdout)
 }
 export function bindAccount(scope){
@@ -228,7 +228,7 @@ export function engineeringCheckpoint(id,slot,base,m){
 }
 export function shouldReview(m,run){
  return !m.sealed&&!m.archived&&!m.notStarted&&!budgetIssue(m)&&run.exit===0&&!run.error&&!run.timedOut&&m.gitAudit==='verified'&&m.gitVerified&&m.sessions===1&&
-  m.pirtenModelMatched&&m.highEffort&&!m.error&&!m.streamFailure&&!m.providerDenied&&!m.uncommitted&&
+  m.pirtenModelMatched&&m.highEffort&&!m.error&&!m.streamFailure&&!m.providerFailure&&!m.providerDenied&&!m.uncommitted&&
   m.outside===0&&m.changed>0&&m.tools>0&&m.calls>0&&lengthState(m)==='short'&&
   m.peakInput>0&&m.peakInput<160000&&Number.isSafeInteger(m.lastInput)&&m.lastInput>0&&!m.secondPass&&
   !(m.secretFindings?.length)
@@ -394,10 +394,10 @@ export async function work(id,io={}){
             metrics.flags.push('model_unverified')
           }
           if(run.error){metrics.executionError=run.error;metrics.flags.push(run.timedOut?'execution_timeout':'execution_error')}
-          if(metrics.providerDenied||exit!==0&&!metrics.calls&&!issue&&!metrics.streamFailure){
+          if(metrics.providerFailure?.code==='UPSTREAM_CREDENTIAL_REJECTED'||metrics.providerDenied||exit!==0&&!metrics.calls&&!issue&&!metrics.streamFailure){
             const status=metrics.providerDenied
             if(status===429)hold(root,account,metrics.retryAfter)
-            const reason=status===429?'rate_limited':[401,403].includes(status)?'auth_failed':status>=500?'upstream_error':status?'provider_denied':'startup_error'
+            const reason=metrics.providerFailure?.code==='UPSTREAM_CREDENTIAL_REJECTED'?'upstream_credential_rejected':status===429?'rate_limited':[401,403].includes(status)?'auth_failed':status>=500?'upstream_error':status?'provider_denied':'startup_error'
             metrics.error=fault({code:reason,status,exit,retryAfter:metrics.retryAfter,message:reason,detail:status?'HTTP '+status:undefined,retryable:false,cause:run.error},'provider')
             metrics.gitAudit='review'
             metrics.flags.push(reason)
