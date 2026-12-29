@@ -1,6 +1,10 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {mkdtempSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {parseProfile,importProfile} from './accounts.mjs'
+import {importTestProfile} from './codex-accounts.mjs'
 
 const KEY='sk-test_Key.1234567890'
 const ACTOR='actor_1+/= -XYZ'
@@ -17,6 +21,70 @@ const fails=(script,message)=>assert.throws(()=>parseProfile(script),error=>{
  assert.equal(error.message,message)
  return true
 },'expected '+message)
+
+const linux={skip:process.platform!=='linux'}
+function scratch(t){
+ const state=mkdtempSync(join(tmpdir(),'pirten-account-'))
+ t.after(()=>rmSync(state,{recursive:true,force:true}))
+ return state
+}
+test('Linux import stages in a private session, then publishes an expiring user key',linux,t=>{
+ const state=scratch(t),calls=[]
+ const input={script:freeLines(),name:'测试 1',limit:1,rev:0}
+ const run=(args,stdin)=>{
+   assert.equal(stdin,args[0]==='padd'?KEY:undefined)
+   calls.push(args)
+   return '123'
+ }
+ const result=importTestProfile(input,state,run)
+ const label='pirten-codex:'+result.id
+ assert.match(result.id,/^p[a-f0-9]{32}$/)
+ assert.equal(result.temporary,true)
+ assert.deepEqual(calls,[['padd','user',label,'@s'],['timeout','123','21600'],['setperm','123','0x003f0000'],
+   ['link','123','@u'],['unlink','123','@s'],['search','@u','user',label]])
+ const doc=JSON.parse(readFileSync(join(state,'limits.json')))
+ assert.equal(doc.account,'original')
+ assert.equal(doc.accounts.at(-1).id,result.id)
+ assert.ok(!JSON.stringify([doc,calls,result]).includes(KEY))
+ assert.throws(()=>importTestProfile(input,state,run),/stale revision/)
+ assert.throws(()=>importTestProfile({...input,rev:1},state,run),/duplicate name/)
+ assert.throws(()=>importTestProfile({...input,script:wsLines({actor:' '})},state,run),/invalid profile/)
+ assert.equal(calls.length,6)
+})
+test('developer script with repeated shell and TOML fields keeps key and actor together',linux,t=>{
+ const state=scratch(t)
+ const header='http_headers = { "x-openai-actor-authorization" = "'+ACTOR+'" }'
+ const script=["BASE_URL='https://api.pirten.com'", "API_KEY='"+KEY+"'", "ENABLE_WEBSOCKET='true'",
+   "FRESH_CONFIG_HEAD='model_provider = \"pirten\"",'base_url = "https://api.pirten.com"',
+   'experimental_bearer_token = "'+KEY+'"',header,"supports_websockets = true'",
+   'FRESH_AUTH_JSON=\'{"OPENAI_API_KEY":"'+KEY+'"}\'',"settings = '"+header+"'"].join('\n')
+ const calls=[]
+ const result=importTestProfile({script,name:'测试1',limit:1,rev:0},state,(args,input)=>{
+   calls.push(args)
+   assert.equal(input,args[0]==='padd'?KEY+'\n'+ACTOR:undefined)
+   return '234'
+ })
+ const doc=JSON.parse(readFileSync(join(state,'limits.json')))
+ assert.equal(doc.accounts.at(-1).provider,'ws')
+ for(const value of [KEY,ACTOR])assert.ok(!JSON.stringify([doc,calls,result]).includes(value))
+})
+test('failed Linux key setup and metadata conflicts invalidate the staged key',linux,t=>{
+ for(const fault of ['timeout','setperm','link','unlink','search','locked']){
+   const state=scratch(t),calls=[]
+   if(fault==='locked')writeFileSync(join(state,'limits.lock'),'')
+   const run=args=>{
+     calls.push(args)
+     if(args[0]===fault){
+       if(fault==='search')return '999'
+       throw Error('keyring unavailable')
+     }
+     return '123'
+   }
+   assert.throws(()=>importTestProfile({script:freeLines(),name:'test',limit:1,rev:0},state,run),/keyring unavailable|not saved/)
+   assert.deepEqual(calls.at(-1),['invalidate','123'])
+   assert.equal(existsSync(join(state,'limits.json')),false)
+ }
+})
 
 test('parses a websocket profile with literal key and actor',()=>{
  assert.deepEqual(parseProfile(wsLines()),{provider:'ws',key:KEY,actor:ACTOR})

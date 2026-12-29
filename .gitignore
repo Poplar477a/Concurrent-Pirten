@@ -6,6 +6,8 @@ __pycache__/
 .env.*
 .secrets/
 *.dpapi
+# Downloaded Pirten setup scripts can contain credentials in several places.
+/Pirten-*-codex*.sh
 *.log
 *.bak
 *.bak-*

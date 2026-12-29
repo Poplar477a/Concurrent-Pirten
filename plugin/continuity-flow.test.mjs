@@ -24,7 +24,49 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const merged=id=>({source:'/audit/'+id+'/combined',head:hash('merge'+id).slice(0,40)})
  let genericFailure=null
  let short=true,changes=[],blocked=false,interrupted=null,bad=false,regression=true
+ const cid='c'.repeat(64),checks=[]
+ let container,report,staleParent=false
  globalThis.testIO={
+   acceptance:{
+     inspect:()=> 'vault-id',
+     create:(name,owner,network,rust)=>{
+       assert.equal(network,'none')
+       assert.equal(rust,false)
+       container={name,owner}
+       checks.push('create')
+       return cid
+     },
+     pipe:(from,to)=>{
+       assert.deepEqual(from.slice(-4),['archive','--format=tar',merged(started.at(-1)).head,'--'])
+       assert.deepEqual(to.slice(0,6),['exec','-i',cid,'tar','-C','/workspace'])
+       checks.push('copy')
+     },
+     docker:(...args)=>{
+       const tip=merged(started.at(-1))
+       if(args[1]==='vault-id'){
+         assert.equal(args[5],tip.source)
+         if(args[6]==='rev-parse')return tip.head+'\n'+(staleParent?'f'.repeat(40):initial)
+         if(args[6]==='status')return ''
+         assert.deepEqual(args.slice(6),['ls-tree','-rlz',tip.head])
+         return '100644 blob '+initial+'    42\ttests/demo.test.mjs\0'
+       }
+       if(args[0]==='update')assert.deepEqual(args.slice(1),['--memory','1g','--memory-swap','1g','--cpus','2',cid])
+       else if(args[0]==='exec'&&args[1]==='--user'){
+         assert.deepEqual(args.slice(2,10),['65534:65534','-w','/workspace',cid,'python3','-I','-B','-c'])
+         assert.equal(args.at(-2),'node-test')
+         assert.match(args.at(-1),/^[a-f0-9]{64}$/)
+         checks.push('run')
+         if(typeof report==='string')return JSON.stringify({reason:report,exit:null})
+         const [passed,failed,skipped]=report
+         return JSON.stringify({passed,failed,skipped,exit:Number(failed>0)})
+       }else if(args[0]==='exec')assert.equal(args[2],'chmod')
+       else{
+         assert.equal(args.at(-1),cid)
+         checks.push(args[0])
+         if(args[0]==='inspect')return [cid,'/'+container.name,container.owner,0,'exited'].join('|')
+       }
+     }
+   },
    savePlan:(id,plan)=>plans.set(id,structuredClone(plan)),
    loadPlan:id=>structuredClone(plans.get(id)),
    registered:id=>started.includes(id),
@@ -66,6 +108,12 @@ test('coordinator routes immutable successors, survives a cap change and does no
  // ownership checks, preflight, publication and routing all run as shipped.
  const hook=registerHooks({load(url,ctx,load){
    if(url.endsWith('/toolchain.mjs'))return {shortCircuit:true,format:'module',source:'export const prepareToolchain=async()=>({kit:"fixture"})'}
+   if(url.endsWith('/acceptance.mjs')){
+     const source=fs.readFileSync(new URL(url),'utf8').replace(
+       "import {inspect,vault,docker,pipe,create,location} from './isolation.mjs'",
+       "import {location,vault} from './isolation.mjs'\nconst {inspect,docker,pipe,create}=globalThis.testIO.acceptance")
+     return {shortCircuit:true,format:'module',source}
+   }
    if(!url.endsWith('/coordinator.mjs'))return load(url,ctx)
    const source=fs.readFileSync(new URL(url),'utf8')
     .replace("import {rustAcceptance} from './rust-acceptance.mjs'","const {rustAcceptance}=globalThis.testIO")
@@ -109,6 +157,12 @@ test('coordinator routes immutable successors, survives a cap change and does no
  const advance=()=>main('develop',{nextBatch:true})
  assert.equal((await advance()).error.code,'ASSESSMENT_REQUIRED')
  assert.equal((await main('status')).progress.action,'hold')
+ const retest=(args={},extra={})=>main('result',{verify:'node-test',...args},extra)
+ assert.equal((await retest()).error.code,'NOT_PUBLISHED')
+ assert.equal((await retest({},{request:''})).error.code,'NO_AUTHORITY')
+ assert.equal((await retest({},{maintenance:hash('elsewhere')})).error.code,'NO_AUTHORITY')
+ assert.equal((await retest({assessments:[]})).error.code,'INVALID_RUNNER')
+ assert.equal((await retest({verify:'npm test'})).error.code,'INVALID_RUNNER')
  let count=4
  while(count<32){
    const prior=started.at(-1)
@@ -118,6 +172,32 @@ test('coordinator routes immutable successors, survives a cap change and does no
    assert.equal(status.progress.merged,count)
    assert.equal((await main('status',{}, {turn:11,request:'监控'})).progress.action,'nextBatch')
    if(count===4){
+     const record=join(dir,hash('primary')+'.json')
+     const before=read(record)
+     staleParent=true
+     assert.equal((await retest()).error.code,'TREE_CHANGED')
+     staleParent=false
+     assert.deepEqual(checks,[])
+     for(report of [[2,0,0],[1,1,0],[1,0,1],'NO_TESTS','TIMEOUT',[1,-1,0]]){
+       const result=await retest()
+       if(report[1]===-1)assert.equal(result.error.code,'INVALID_RESULT')
+       else{
+         assert.equal(result.ok,true,JSON.stringify(result.error))
+         assert.equal(result.projectTests.ok,report[0]===2)
+         assert.equal(result.projectTests.revision,merged(prior).head)
+         assert.equal(result.dispatched,false)
+         if(typeof report==='string')assert.equal(result.projectTests.reason,report)
+       }
+       assert.deepEqual(checks.splice(0),['create','copy','run','stop','inspect','rm'])
+       const queried=await main('status')
+       assert.deepEqual(queried.projectTests,result.projectTests)
+       assert.deepEqual(queried.counts,status.counts)
+       assert.deepEqual(queried.completion,status.completion)
+       assert.deepEqual(queried.length,status.length)
+       assert.deepEqual(checks,[])
+       assert.deepEqual(read(record),before)
+       assert.deepEqual(read(base),merged(prior))
+     }
      blocked=true
      assert.equal((await advance()).error.status,429)
      blocked=false

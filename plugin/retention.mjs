@@ -8,21 +8,14 @@ import {sealedContainer,verifiedPlan,withLock,listRecords} from './emergency.mjs
 import {loadPlan,location,preserveWork,docker} from './isolation.mjs'
 import {removeVerified} from './lifecycle.mjs'
 
-export const retentionMs=6*60*60*1000
+import {retentionMs,sealedExpiry} from './session-policy.mjs'
+export {retentionMs}
 const root=join(homedir(),'.dsh/state/pirten')
 function check(condition){if(!condition)throw Error('RETENTION_EVIDENCE')}
-const stamp=v=>Number.isSafeInteger(v)&&v>0
 function seal(file,slot,records){
- const record=readFinal(file,slot),m=record.metrics
- if(!m.sealed||m.released||m.running)return null
- // Pre-2.9.7 slots were finalized after docker stop. A newer repair starts a fresh window.
- let at=m.sealedAt??Math.ceil(fs.lstatSync(file).mtimeMs)
- check(stamp(at))
- for(const r of records){
-   if(!['failed','done','interrupted'].includes(r.phase)||!stamp(r.finishedAt))return null
-   at=Math.max(at,r.finishedAt)
- }
- return {record,at}
+ const record=readFinal(file,slot)
+ const until=sealedExpiry(record.metrics,records,Math.ceil(fs.lstatSync(file).mtimeMs))
+ return until===null?null:{record,at:until-retentionMs}
 }
 function closed(dir){
  return ['finished','needs_review','blocked_auth','preflight_failed'].includes(readOutcome(join(dir,'outcome.json')).status)

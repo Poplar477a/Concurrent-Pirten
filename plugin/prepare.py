@@ -34,6 +34,8 @@ exec "$@"
 ''')
 helper.chmod(0o700)
 git(repo,'worktree','add','-b',p['branch'],str(wt),p['head'])
+git(wt,'config','--local','user.name','Pirten')
+git(wt,'config','--local','user.email','local@example.invalid')
 if (wt.resolve()!=wt or git(wt,'branch','--show-current')!=p['branch']
     or git(wt,'rev-parse','HEAD')!=p['head'] or git(wt,'status','--porcelain')):
     sys.exit(41)

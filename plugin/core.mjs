@@ -1,6 +1,7 @@
 import {recordFailure,requireTransport,transportState} from './transport.mjs'
 import {captureNote,completionOf,eligibleLength} from './handoff.mjs'
 import {fault,redact} from './safety.mjs'
+import {sessionLimit} from './session-policy.mjs'
 import {readSidecar,validBatch,validSlot} from './sidecar.mjs'
 import {cooldown,hold,operatorPause} from './lifecycle.mjs'
 import {guard,protectedPath,outsideCount} from './guard.mjs'
@@ -155,8 +156,8 @@ export async function rememberSession(root,batch,slot,sessionId){
      const info=fs.lstatSync(file,{throwIfNoEntry:false})
      if(info&&(!info.isFile()||info.nlink!==1||info.size>262144))throw Error('SESSION_INDEX_INVALID')
      const rows=info?JSON.parse(fs.readFileSync(file,'utf8')):[]
-     if(!Array.isArray(rows)||rows.length>128||!rows.every(valid))throw Error('SESSION_INDEX_INVALID')
-     writeAtomic(file,[entry,...rows.filter(r=>r.sessionId!==sessionId)].slice(0,128),0o600)
+     if(!Array.isArray(rows)||rows.length>sessionLimit||!rows.every(valid))throw Error('SESSION_INDEX_INVALID')
+     writeAtomic(file,[entry,...rows.filter(r=>r.sessionId!==sessionId)].slice(0,sessionLimit),0o600)
      return true
    })
    if(saved)return true

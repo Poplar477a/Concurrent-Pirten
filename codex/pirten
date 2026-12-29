@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+script_dir=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+
+if [ "$#" -eq 0 ]; then
+    exec node "$script_dir/../plugin/terminal.mjs"
+fi
+
+case $1 in
+    panel)
+        shift
+        exec node "$script_dir/../plugin/terminal.mjs" "$@"
+        ;;
+    web)
+        if [ "$#" -eq 1 ]; then
+            web_script=$script_dir/../plugin/codex-web.mjs
+            if [ ! -f "$web_script" ]; then
+                printf '%s\n' '当前 CLI 独立包不含 Web 功能' >&2
+                exit 1
+            fi
+            exec node "$web_script"
+        fi
+        ;;
+esac
+
+exec python3 -B "$script_dir/plugins/pirten/scripts/pirten.py" "$@"

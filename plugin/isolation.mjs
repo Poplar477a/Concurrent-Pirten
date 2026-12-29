@@ -33,26 +33,31 @@ export function location(id,slot){
  return {name:'pirten-'+key+'-'+slot,key,slot,dir:'/workspace-wt/'+key+'/'+slot,
  branch:'wt/'+key+'/'+slot,home:'/root/.codex-wt/'+key+'-'+slot,tmp:'/tmp/wt-'+key+'-'+slot}
 }
-export function verify(info,owner,network){
- if(info.owner!==owner||(info.image!==image&&!(info.image===rustImage&&network==='bridge'&&/^[a-f0-9]{64}$/.test(owner)))||info.mounts!==0||info.privileged||info.pid||info.network!==network||
- info.add?.some(x=>!['CHOWN','FOWNER','DAC_OVERRIDE','SETGID','SETUID','FSETID'].includes(x.replace(/^CAP_/,'')))||
+export function verify(info,owner,network,useRust){
+ // Existing workers can be inspected without their plan. Creation always pins one image.
+ const rust=info.image===rustImage&&/^[a-f0-9]{64}$/.test(owner)&&
+   (network==='bridge'||network==='none'&&useRust===true)
+ const expected=useRust===true?rust:info.image===image||(useRust===undefined&&rust)
+ if(info.owner!==owner||!expected||info.mounts!==0||info.privileged||info.pid||info.network!==network||
+ info.add?.some(x=>network!=='bridge'||!['CHOWN','FOWNER','DAC_OVERRIDE','SETGID','SETUID','FSETID'].includes(x.replace(/^CAP_/,'')))||
  !info.drop?.includes('ALL')||!info.opts?.includes('no-new-privileges')||!info.running||!(/^[0-9a-f]{64}$/.test(info.id)))throw Error('isolation check failed')
  return info.id
 }
-export async function inspect(name,owner='vault',network='none'){
+export async function inspect(name,owner='vault',network='none',useRust){
  const raw=await docker('inspect','--type','container','--format',
   '{{.Id}}|{{.Image}}|{{index .Config.Labels "pirten.workspace.v2"}}|{{len .Mounts}}|{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.NetworkMode}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{.State.Running}}|{{json .HostConfig.CapAdd}}',name)
  const [id,img,o,n,priv,pid,net,drop,opts,run,add]=raw.split('|')
- return verify({id,image:img,owner:o,mounts:Number(n),privileged:priv!=='false',pid,network:net,add:JSON.parse(add),drop:JSON.parse(drop),opts:JSON.parse(opts),running:run==='true'},owner,network)
+ return verify({id,image:img,owner:o,mounts:Number(n),privileged:priv!=='false',pid,network:net,add:JSON.parse(add),drop:JSON.parse(drop),opts:JSON.parse(opts),running:run==='true'},owner,network,useRust)
 }
 export async function create(name,owner,net,useRust=false){
- if(useRust&&(net!=='bridge'||!/^[a-f0-9]{64}$/.test(owner)))throw Error('invalid compiler target')
+ if(useRust&&(!/^[a-f0-9]{64}$/.test(owner)||
+   !(net==='bridge'||net==='none'&&name===location(owner,'rusttest').name)))throw Error('invalid compiler target')
 
  const id=await docker('run','-d','--name',name,'--label',label+'='+owner,'--user','0:0','--network',net,
  '--cap-drop','ALL',...(owner.startsWith('source-')?['--memory','1g']:net==='bridge'?['CHOWN','FOWNER','DAC_OVERRIDE','SETGID','SETUID','FSETID'].flatMap(c=>['--cap-add',c]):[]),'--security-opt','no-new-privileges','--pids-limit','512','--init',
  '--entrypoint','sleep',useRust?rustImage:image,'infinity')
  try{
-   await inspect(id,owner,net)
+   await inspect(id,owner,net,useRust)
    await docker('exec','-w','/',id,'sh','-ec','rmdir /workspace; mkdir -m 700 /workspace')
  }catch(e){await docker('stop','-t','2',id).catch(()=>{});throw e}
  return id

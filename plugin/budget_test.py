@@ -1,6 +1,6 @@
 import unittest,sys,json,tempfile,subprocess
 from pathlib import Path
-from budget import Meter,allowed,phase,run,hooks
+from budget import Meter,counter_meter,allowed,phase,run,hooks
 
 class Budget(unittest.TestCase):
     def test_error_categories(self):
@@ -149,6 +149,61 @@ class Budget(unittest.TestCase):
                 self.assertEqual(json.loads((home/'budget.json').read_text())['stage'],'stop')
                 (home/'hooks.json').write_text('{}')
                 self.assertEqual(run(home,home,['codex','exec']),44)
+    def test_display_counter_reads_only_new_complete_records(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d).resolve()
+            trace=home/'sessions/only.jsonl'
+            trace.parent.mkdir()
+            consumed=0
+            original=Path.open
+            class Reader:
+                def __init__(self,stream):self.stream=stream
+                def __enter__(self):self.stream.__enter__();return self
+                def __exit__(self,*args):return self.stream.__exit__(*args)
+                def __getattr__(self,name):return getattr(self.stream,name)
+                def readline(self,*args):
+                    nonlocal consumed
+                    data=self.stream.readline(*args)
+                    consumed+=len(data)
+                    return data
+            def opened(path,*args,**kwargs):
+                stream=original(path,*args,**kwargs)
+                return Reader(stream) if path==trace and args==('rb',) else stream
+            line=json.dumps(dict(type='token_usage_record',payload=dict(usage=dict(input_tokens=100))))+'\n'
+            with patch.object(Path,'open',opened):
+                for i in range(48):
+                    with trace.open('a') as stream:stream.write(line)
+                    meter=counter_meter(home)
+                    self.assertEqual(meter.poll(final=True),'normal')
+                    self.assertEqual(meter.calls,i+1)
+            self.assertEqual(consumed,trace.stat().st_size)
+            self.assertEqual(Meter(home).poll(final=True),'normal')
+            self.assertEqual(Meter(home).read(),'normal')
+            cache=home/'.pirten-counter.json'
+            if sys.platform!='win32':self.assertEqual(cache.stat().st_mode&0o777,0o600)
+            cache.write_text('{broken')
+            self.assertEqual(counter_meter(home).calls,48)
+            trace.write_text(line)
+            self.assertEqual(counter_meter(home).calls,1)
+
+    def test_counter_partial_tail_and_authoritative_meter_ignore_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d).resolve()
+            trace=home/'sessions/only.jsonl'
+            trace.parent.mkdir()
+            line=json.dumps(dict(type='token_usage_record',payload=dict(usage=dict(input_tokens=120))))
+            trace.write_text(line+'\n'+line)
+            self.assertEqual(counter_meter(home).calls,1)
+            with trace.open('a') as stream:stream.write('\n')
+            self.assertEqual(counter_meter(home).calls,2)
+            cache=home/'.pirten-counter.json'
+            cache.write_text(json.dumps(dict(calls=999999)))
+            fresh=Meter(home)
+            self.assertEqual(fresh.poll(final=True),'normal')
+            self.assertEqual(fresh.calls,2)
+            self.assertEqual(counter_meter(home).calls,2)
+
 if __name__=='__main__':
     import unittest.mock
     unittest.main()

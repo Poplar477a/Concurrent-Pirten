@@ -1,6 +1,42 @@
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
 
+// Expose validated counters, relative collection paths and fixed errors. Recompute the verdict on read.
+export function projectReport(runner,revision,manifest,testedAt,row){
+ if(!['node-test','python-unittest'].includes(runner)||!/^[a-f0-9]{40}$/.test(revision)||
+   !/^[a-f0-9]{64}$/.test(manifest)||!Number.isSafeInteger(testedAt)||testedAt<=0||!row)return
+ const {exit,reason,passed,failed,skipped}=row
+ const meta={runner,revision,manifest,testedAt,exit}
+ if(reason!==undefined){
+   if(!['TREE_CHANGED','NO_TESTS','RUNNER_ERROR','TIMEOUT'].includes(reason)||
+      !(exit===null||Number.isSafeInteger(exit))||[passed,failed,skipped].some(n=>n!==undefined)||
+      (exit!==null&&reason!=='RUNNER_ERROR'&&!(reason==='NO_TESTS'&&exit===0)))return
+   return {...meta,reason,ok:false}
+ }
+ if(![passed,failed,skipped].every(n=>Number.isSafeInteger(n)&&n>=0)||
+   !(passed||failed||skipped)||exit!==Number(failed>0))return
+ let scope={}
+ if(row.testFiles!==undefined){
+   const files=row.testFiles
+   if(!Array.isArray(files)||!files.length||files.length>10000||new Set(files).size!==files.length||
+      files.some((f,i)=>typeof f!=='string'||!f.startsWith('tests/')||!f.endsWith('.py')||
+        /[\x00-\x1f\x7f\\]/.test(f)||f.split('/').some(p=>['','.','..'].includes(p))))return
+   scope={testFiles:files}
+ }
+ return {...meta,passed,failed,skipped,...scope,ok:passed>0&&!failed&&!skipped}
+}
+
+export function projectEvidence(dir,r){
+ if(!r.published||r.diverged||r.recycled||r.review||r.test||!/^[0-9a-f]{64}$/.test(r.id))return
+ try{
+   const record=JSON.parse(readFileSync(join(dir,'project-tests-'+r.id+'.json'),'utf8'))
+   const row=record.result
+   if(record.version!==1||record.id!==r.id||record.base!==r.head||row?.revision!==r.next?.head)return
+   const report=projectReport(row.runner,row.revision,row.manifest,row.testedAt,row)
+   if(report&&report.ok===row.ok)return report
+ }catch{return}
+}
+
 // Offline retests are evidence about a particular merged revision. They never
 // create a worker handoff, a DSH decision, a Git receipt or a platform verdict.
 export function offlineEvidence(root,r,jobs,batchFor){

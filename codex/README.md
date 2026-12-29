@@ -1,14 +1,61 @@
 # Pirten for Codex 1.3.1
 
-面向 Windows 的独立 Codex 插件。Codex 主会话理解需求、拆分任务、排障、审阅交接和回收补丁。执行端使用独立 codex exec，禁用子代理。无需额外编排服务。插件由技能触发，不会全局拦截其他 Codex 会话，也不包含 Web 面板和账户导入功能。目录遵循 [OpenAI 插件打包说明](https://developers.openai.com/plugins/build/plugins)。
+独立 Codex 插件提供 Windows、Linux 的 CLI-Web 版及 Linux 纯终端版。Codex 主会话理解需求、拆分任务、排障、审阅交接和回收补丁。执行端使用独立 codex exec，禁用子代理。无需额外编排服务。插件由技能触发，不会全局拦截其他 Codex 会话。Web 版均内置终端面板。目录遵循 [OpenAI 插件打包说明](https://developers.openai.com/plugins/build/plugins)。
 
 本插件采用 [MIT 许可证](plugins/pirten/LICENSE)。
+
+[四个版本和封存操作](../docs/editions.md) · [终端命令表](../docs/editions/terminal.md)
+
+本机运行 `sh codex/pirten panel sessions` 或 `.\codex\pirten.ps1 panel sessions`，可查看最近 128 个不同的会话 ID。索引归本机用户所有，跨仓库和账号汇总，不经 Web 输出。实际 Docker 工作槽在停止后保留 6 小时，期限内可对合格的受阻或短会话显式执行一次 `--batch <批次号> --receipt <回执> emergency task7`。本机模式只留 ID 和批次证据。容器清理、账号密钥失效和会话索引轮换分别处理。
 
 ## 新对话从这里开始
 
 首次使用请在会话中选用 Pirten 技能。主会话先读 [新对话初始化指南](plugins/pirten/skills/pirten/START.md)。直接说明业务目标、项目来源和授权范围即可。
 
-## 1　安装一次
+## Linux 开发与离线验证
+
+在完整源码根目录中运行。首次登记本地市场，随后每次修改 `codex/plugins/pirten` 后重新执行 `codex plugin add`，刷新当前用户的插件缓存。重开会话可加载更新过的技能说明。安装检查会核对市场路径、启用状态和缓存文件内容。测试只使用临时 Git 仓库，分别检查交接正文、补丁审计及模型调用计数。
+
+~~~bash
+codex plugin marketplace add "$PWD/codex"
+codex plugin add pirten@pirten-local
+docker build -t pirten-codex:1 ./codex
+image=$(docker image inspect --format '{{.Id}}' pirten-codex:1)
+python -B codex/tests/smoke.py docker --installed --image "$image"
+python -B -m unittest discover -s codex/tests -p 'test_*.py'
+~~~
+
+本机模式的独立离线验证用 `python -B codex/tests/smoke.py local --installed`。它不会更改业务仓库的模式。上述测试不使用账号或模型额度。
+
+### 本机测试账号面板
+
+需要同一 Linux 用户、可用的内核密钥环、`/usr/bin/keyctl`（keyutils）、Node.js 22.5 以上及本仓库随附的依赖。首次准备依赖时先运行 `python -B tools/verify.py --prepare`。从源码根目录执行 `node plugin/dashboard.mjs --codex`，打开 `http://127.0.0.1:18732/`。此端口也用于 DSH 主面板，两者不能同时占用。面板只在本机监听。
+
+1. 选择 Pirten Free 或开发者计划 WebSocket 的完整官方 `.sh` 文件。面板提取固定地址、API Key 和开发者计划所需的 actor 授权字段，不执行脚本。账号备注限 1 到 24 个汉字、英文字母、数字或空格。按实际额度设置并发上限。
+2. 点「临时导入」，再选中备注并点「切换账号」。导入与切换均不会派发任务。凭据存入当前用户的内核密钥环，最长 6 小时，重启失效。同一用户权限的其他进程也可能访问这些凭据。`~/.pirten-codex/web/limits.json` 保留账号标识、备注、类型、并发和选择状态。过期后请用新备注导入并切换。下载的脚本本身仍可能在多处包含明文凭据，请保存在仓库外。
+3. 已按用户选择初始化 Docker 模式的项目可以使用下列只读检查。将 `repo` 指向业务 Git 根目录，`tool` 指向已安装插件的脚本。初次选择 Docker 模式后，使用 `python -B "$tool" --repo "$repo" --image "$image" init docker` 固定本地镜像。
+
+~~~bash
+tool="${CODEX_HOME:-$HOME/.codex}/plugins/cache/pirten-local/pirten/1.3.1/scripts/pirten.py"
+repo=/path/to/your/repo
+python -B "$tool" --repo "$repo" --web-account doctor
+python -B "$tool" --repo "$repo" --web-account plan codex/examples/plan.json
+~~~
+
+只有显式添加 `--web-account` 的 `doctor`、`plan`、`run`、`next` 使用所选账号。前两者只确认密钥环记录是否存在，不能确认远端鉴权、额度或模型权限。后两者会实际派发，需要另行授权。有效并发受账号与仓库两者中较低的上限约束。未选择、过期或类型不匹配时停止。其他命令沿用原凭据流程。开发者计划使用 `https://api.pirten.com` 和 WebSocket，Free 继续使用 `https://free.pirten.com/v1`。
+
+### 查看批次和并发
+
+面板自动跟随当前账号的活动批次，也可以选择历史批次、按仓库查看最近批次，或在网址末尾加 `#run-` 和批次标识的唯一前缀。实时推送、定时刷新、暂停刷新和手动刷新共用一套控件。暂停刷新仅影响浏览器。历史柱形图显示最多 20 个已结束且有调用计数的槽位，点击可读任务书。
+
+- **账号上限**适用于后续显式选择该账号的批次。选中其他账号后要先切换，才能修改它的上限。其他窗口更新配置后需要重新选择档位。CLI 准备批次期间，若账号、接口或上限发生变化，会以 `WEB_ACCOUNT_CHANGED` 停止。遇到 `WEB_ACCOUNT_BUSY` 时应先核对本机账号和批次状态。
+- **仓库上限**由 `limit` 单独设置。假设账号已获 8 路、当前项目也要使用 8 路，可在初始化后运行 `python -B "$tool" --repo "$repo" limit 8`，再用 `--web-account plan` 检查。账号上限不会自动修改仓库配置。
+- **本批上限**取计划请求、账号上限、仓库上限和本阶段独立任务数的最小值。运行峰值按本机 CLI 标记为运行中的槽位统计。旧批次缺少的字段显示为横线。仓库列表显示当前配置，批次卡片保留派发时的设置。
+- **暂停新派发**只对该账号后续的 `--web-account run` 和 `--web-account next` 生效，最长 24 小时。已启动批次继续执行。CLI 的限流与断流保护单独显示，仍按下文流程处理。
+
+页面仅列出本用户使用当前 Web 账号的 Docker 批次。展开槽位可查看计划任务书和核对摘要后的交接正文。浏览不会写入 `read.json`。正式回收仍需在 CLI 运行 `handoff`，逐项检查正文、补丁、测试及调用证据。详见[改进记录与适用范围](../docs/2026-12-29-web-and-concurrency.md)。
+
+## 1　Windows 安装一次
 
 完整解压到长期保留的目录，在含 install.ps1 的目录打开 PowerShell 7。需要 Git、Python 3.11+ 和带 plugin 命令的 Codex CLI。以普通用户安装到当前 Codex 配置。先检查版本，再执行安装。CLI 若不支持下列子命令，请先换用支持本地市场的版本。
 
@@ -54,7 +101,7 @@ if ($LASTEXITCODE) { throw 'Image missing' }
 & $Tool --repo $Repo smoke
 ~~~
 
-每槽启动一个临时容器，标准输入传递快照，无宿主目录或 Docker socket 挂载。真实执行允许 bridge 联网，容器内 Codex 用 danger-full-access，安全边界依靠 Docker。离线 smoke 禁网。镜像或引擎失效会停止，不会切换本机。只使用可信引擎、镜像和源码，联网容器仍能访问可达服务。业务编译器和依赖需预装进镜像。镜像升级后重新固定 ID。
+每槽启动一个专属容器，标准输入传递快照，无宿主目录或 Docker socket 挂载。真实执行允许 bridge 联网，容器内 Codex 用 danger-full-access，安全边界依靠 Docker。离线 smoke 禁网。镜像或引擎失效会停止，不会切换本机。只使用可信引擎、镜像和源码，联网容器仍能访问可达服务。业务编译器和依赖需预装进镜像。镜像升级后重新固定 ID。
 
 ## 2B　无 Docker 的本机执行
 
@@ -66,7 +113,7 @@ if ($LASTEXITCODE) { throw 'Image missing' }
 & $Tool --repo $Repo smoke
 ~~~
 
-两个模式任选其一。切换时等本批结束，再按目标模式执行 init、doctor、smoke。init 保留并发上限。doctor 检查 CLI 参数，credentialPresent 只代表找到凭据。smoke 两项均为 review 且 pendingReview 为 true 即通过，验证的是快照、CLI 版本、Git 和补丁传输，无模型请求，不改业务仓库。
+两个模式任选其一。切换时等本批结束，再按目标模式执行 init、doctor、smoke。init 保留并发上限。doctor 检查 CLI 参数，network.checked=false 表示未检查网络，credentialPresent 只代表找到凭据。使用 --network doctor 可在当前模式下核对固定服务域名的 DNS、TCP 和验证证书的 TLS，不携带凭据、不调用模型；失败返回非零状态。smoke 两项均为 review 且 pendingReview 为 true 即通过，验证的是快照、CLI 版本、Git 和补丁传输，无模型请求，不改业务仓库。
 
 ## 3　真实派发之前
 
@@ -78,9 +125,11 @@ if ($LASTEXITCODE) { throw 'Image missing' }
 & $Tool --repo $Repo limit 2
 ~~~
 
-按真实账户权限设置 1 到 32 的任意整数，默认 2。允许 32 时可执行 limit 32。主会话自行选择计划并发，实际取计划值、任务数、仓库上限的最小值。一个用户同时只跑一批，其他程序的占用需要自行预留。并发过大时减少并发或分批。
+按真实账户权限设置 1 到 32 的任意整数，默认 2。允许 32 时可执行 limit 32。主会话自行选择计划并发，实际取计划值、本阶段独立任务数、仓库上限的最小值。使用 Web 账号时还要计入该账号上限。一个用户同时只跑一批，其他程序的占用需要自行预留。并发过大时减少并发或分批。
 
 在 Codex 中可直接说「用 Pirten 检查这个项目的最小修改方案。先读上一批交接，按独立文件划分，可并行项由你决定。先给我预检结果，暂不派发。」确认后说「按刚才计划执行，检查每份交接和补丁，先不要合入。」新项目先确认需求并建立至少含一个普通文件的初始提交。小任务由主会话完成。
+
+模型固定为 `gpt-6.3-astra`。默认推理强度为 `high`。需要 Ultra 时，预检和实际运行都要在子命令前传入 `--effort ultra`。`plan` 不保存参数，`run` 记录本批的 `model` 和 `effort`，`next` 默认继承上一阶段的强度，也可以显式指定。这些参数不改写用户全局配置。容器中 Codex CLI 0.180.0 在离线请求测试中将 `ultra` 序列化为 `xhigh`。状态字段表示请求的设置，服务端实际执行情况取决于所用账号和接口。
 
 ## 4　手工预检、监控与合并
 
@@ -104,7 +153,29 @@ $BatchDir = Join-Path (Split-Path $Profile) $Review.batch
 Get-ChildItem -LiteralPath $BatchDir -Filter '*.patch' | ForEach-Object { git apply --stat $_.FullName }
 ~~~
 
-在本机审阅每份 patch 正文和实际测试证据。review 只是待审。全部通过且授权合入后单独执行以下命令。应用会暂存，不会自动提交或推送。检查暂存差异并运行项目回归，通过后再提交。
+在本机审阅每份 patch 正文和实际测试证据。`review` 只是待审。分别核对交接正文、Git 审计和调用计数。
+
+### 候选版本离线验收
+
+在 Docker 模式下，获准运行项目代码后可用 `verify` 复测整批补丁。插件核对交接回执、基线、文件归属和补丁摘要，再在独立 Git 索引重放整批补丁。下面的命令只验收，不写工作树或暂存区。
+
+~~~powershell
+& $Tool --repo $Repo --batch $Review.batch --receipt $Review.receipt verify node-test
+~~~
+
+`node-test` 递归运行仓库根目录 `tests/` 中的 `*.test.js`、`*.test.cjs` 和 `*.test.mjs`。可换成 `python-unittest`，从 `tests/` 按 unittest 规则发现 `test*.py`。源码上限为 10,000 个普通文件、总计 64 MiB，支持 SHA-1 和 SHA-256 仓库。使用批次原镜像，源码副本只读，以 UID 65534 执行，测试超时为 80 秒。容器不联网、不挂载宿主目录、不提供账号凭据。依赖须在镜像或快照里准备好。`cgroupLimits` 记录 Docker 引擎支持并请求设置的 CPU、内存和进程数限制。值为 `false` 的资源没有对应的容器总量约束。
+
+`projectTests.ok` 要求至少一个测试通过且没有失败、跳过或待办。无测试、超时、快照不符或无法解析结果也不能通过。批次的 `project-tests.json` 只保留最近一次复测的结构化证据，包括回执、候选树、镜像、清单摘要、时间、退出码、计数或错误分类。`status` 和 `handoff` 展示匹配的证据，不重跑测试。验收不改变交接正文、补丁审计或模型计数。
+
+### 选择一种应用方式
+
+获得合入授权并要求测试通过时，使用带 `--verify` 的命令。每次都会重新执行指定测试。复测未通过时返回退出码 2，暂存区保持原样。参数、审计或运行环境等错误返回退出码 1。不得在失败后自动去掉验收条件。
+
+~~~powershell
+& $Tool --repo $Repo --batch $Review.batch --receipt $Review.receipt --verify node-test apply
+~~~
+
+普通 `apply` 保留原行为，只做补丁检查和暂存，不运行项目测试。两种方式都不会自动提交或推送。检查暂存差异并完成项目回归，通过后再提交。
 
 ~~~powershell
 & $Tool --repo $Repo --batch $Review.batch --receipt $Review.receipt apply
@@ -162,3 +233,6 @@ python -B tests/smoke.py docker
 ~~~
 
 cli_budget.py 使用临时 Git 目录、真实 CLI 和本机回环模拟响应。预期观察到 hook notice True 和 HANDOFF_INCOMPLETE，表示越界工具被拦截且未生成交接时不能通过。最后一项使用开发机预置镜像 ID。其他机器使用上面的 2A 命令验证自建镜像。测试不验证平台登录、真实推理、计费、Windows 沙箱内编译或 32 路吞吐。
+
+
+新开发批次以 currentItems 记录原计划项，以 originBatch 关联最初批次，next 的剩余队列保留 itemIds。task1 等槽位名称继续标识本批证据。旧批次缺少映射时不补填。Python 候选验收会检查无包标记的嵌套目录，并在 projectTests.testFiles 留存实际发现范围，失败或跳过仍阻止带 --verify 的暂存。详见[八项问题复核](../docs/2026-12-29-eight-issues.md)。

@@ -1,14 +1,19 @@
 """User-local session index and lifecycle of dedicated Codex Docker workers."""
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import threading
 import time
 import uuid
 
-TTL = 6 * 60 * 60 * 1000
-LIMIT = 128
+_policy = json.loads(Path(__file__).with_name('session-policy.json').read_bytes())
+if (_policy.get('version') != 1 or type(_policy.get('retentionMs')) is not int or _policy['retentionMs'] <= 0
+        or type(_policy.get('sessionLimit')) is not int or _policy['sessionLimit'] <= 0):
+    raise ValueError('SESSION_POLICY_INVALID')
+TTL = _policy['retentionMs']
+LIMIT = _policy['sessionLimit']
 ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 HEX = re.compile(r'[0-9a-f]{64}')
 BATCH = re.compile(r'run-[0-9a-f]{32}')

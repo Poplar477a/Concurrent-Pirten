@@ -30,8 +30,19 @@ details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1
 #parallelCards .busy{background:#edf3ff;border-color:#c3d7ff;color:#2447aa}
 #parallelCards .ok{background:#effaf4;border-color:#c4e8d1;color:#146845}
 #parallelCards .bad{background:#fff3ef;border-color:#f7caba;color:#a23226}
+.codex-accounts #emergency,.codex-accounts #remedy,.codex-accounts #preparing,.codex-accounts #releaseTransport{display:none}
+.codex-accounts #manualPause,.codex-accounts #transport{margin-top:14px}
+.codex-accounts #manualPause>.split{margin-bottom:4px}
+.codex-accounts #rollup{background:#f8faff;border-left:4px solid #506bd6}
+.codex-accounts #rollSummary{margin-bottom:5px}
+.codex-accounts #accountName{flex:1;min-width:165px}
+.codex-accounts #summary:empty{display:none}
+.codex-accounts .row>div,.codex-accounts article{min-width:0}
+#capacity #limitTarget{font-weight:600;color:#344bb2;overflow-wrap:anywhere}
+#profiles #who{overflow-wrap:anywhere}#capacity button:disabled{cursor:default}
+@media(max-width:610px){#controls,#controls select,#profiles #accounts{min-width:0}#profiles #accounts{flex-basis:100%}#capacity .line{width:100%}#limitTarget{width:100%}.codex-accounts #summary article{padding:12px}}
 </style>
-<header><nav><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#526de6"/><path d="M6 19h6l4-10 5 18 4-11 2 3h4" stroke="white" fill="none" stroke-width="2.6" stroke-linejoin="round"/></svg><b>Pirten</b><span> /　DeepSeek Harness</span><span class="push" id="live" role="status">●　正在连接</span></nav></header>
+<header><nav><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#526de6"/><path d="M6 19h6l4-10 5 18 4-11 2 3h4" stroke="white" fill="none" stroke-width="2.6" stroke-linejoin="round"/></svg><b>Pirten</b><span id="edition"> /　Windows · DeepSeek Harness</span><span class="push" id="live" role="status">●　正在连接</span></nav></header>
 <main>
 <div class="split"><div><h1>调用监控</h1><p class="muted" id="stamp">读取本机批次…</p></div>
 <div class="line" id="controls"><select id="picker" aria-label="选择批次"><option value="">自动跟随最新批次</option></select><select id="timer" aria-label="自动刷新间隔"><option value="live">实时推送</option><option value="5">自动 · 5 秒</option><option value="10">自动 · 10 秒</option><option value="30">自动 · 30 秒</option><option value="60">自动 · 60 秒</option><option value="0">暂停刷新</option></select><button id="refresh">↻ 刷新</button></div></div>
@@ -42,7 +53,7 @@ details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1
 <div class="line"><input type="file" id="scriptFile" aria-label="Pirten 配置脚本" accept=".sh"><input id="accountName" autocomplete="off" placeholder="账号备注，如 开发者 2" aria-label="账号备注" maxlength="24"><label for="accountLimit">初始上限</label><select id="accountLimit"></select><button id="saveAccount" class="primary">加密导入</button></div>
 <small>选择 Pirten 官方配置文件（最多 128 KB）。只提取支持的字段，不执行脚本。凭据使用 Windows DPAPI 加密保存在本机。备注仅用中文、字母、数字或空格，请勿填写密钥。导入后需单独切换。</small>
 </div></div>
-<div id="capacity"><div class="line"><span id="pulse">正在连接</span><b id="activeCount">运行 —</b><span id="used">占用 —</span><span id="waiting">等待 —</span></div><div class="line"><label for="limit">全局并发上限</label><select id="limit" disabled></select><button id="apply" disabled>更新上限</button></div><small id="message" role="status">上限对所有对话生效。降档不打断正在执行的任务。</small></div>
+<div id="capacity"><div class="line"><span id="pulse">正在连接</span><b id="activeCount">运行 —</b><span id="used">占用 —</span><span id="waiting">等待 —</span></div><div class="line"><span id="limitTarget"></span><label for="limit">全局并发上限</label><select id="limit" disabled></select><button id="apply" disabled>更新上限</button></div><small id="message" role="status">上限对所有对话生效。降档不打断正在执行的任务。</small></div>
 <section id="manualPause"><div class="split"><h2 id="manualTitle">新会话保护</h2><button type="button" id="togglePause" disabled>暂停新派发</button></div><p id="manualMessage" role="status"></p></section>
 <section id="transport" hidden><div class="split"><h2>新派发已暂停</h2><button id="releaseTransport" type="button">核对后解除暂停</button></div><p id="transportMessage"></p></section>
 <div id="error" role="alert"></div><section id="rollup" hidden><div class="split"><h2>分阶段派发</h2><span class="badge" id="rollState"></span></div><p id="rollSummary"></p><small id="rollTests"></small></section><div class="grid" id="summary"></div>
@@ -54,8 +65,8 @@ details.task{grid-column:1/-1;width:100%;min-width:0;background:#f5f7ff;border:1
 <section id="parallelGroups" hidden><div class="split"><h2>并发分组</h2><small id="parallelCount"></small></div><div id="parallelCards"></div></section>
 <section><div class="split"><div class="line"><h2 id="project">槽位详情</h2><span class="badge" id="state">加载中</span></div><small id="meta"></small></div><div id="rows">正在读取隔离区统计…</div></section>
 <section id="preparing" hidden><h2>MAA 源码与构建工具</h2><div id="sources"></div></section>
-<section><div class="split"><h2>Git 工作区</h2><small id="bindings">正在读取绑定信息…</small><small id="vault">正在检查基线容器…</small></div><div id="catalog"></div></section>
+<section id="workspaces"><div class="split"><h2>Git 工作区</h2><small id="bindings">正在读取绑定信息…</small><small id="vault">正在检查基线容器…</small></div><div id="catalog"></div></section>
 <section><div class="split"><div><h2>最近会话调用次数</h2><small id="hist">读取最近 20 份本地记录…</small></div><div class="legend"><span>达到 18 次</span><span>低于 18 次</span></div></div>
-<div id="bars"></div><div class="split"><small>较早 → 最新 · 点击柱形查看指令</small><small id="sample"></small></div><div id="past"></div></section>
+<div id="bars"></div><div class="split"><small id="histHelp">较早 → 最新 · 点击柱形查看指令</small><small id="sample"></small></div><div id="past"></div></section>
 <footer>仅本机可见　·　历史记录可能含零调用失败项，官方判分未知。</footer>
 </main><script src="/view.js"></script></html>

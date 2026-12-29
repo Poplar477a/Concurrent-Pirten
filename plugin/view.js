@@ -20,12 +20,17 @@ function repairLabel(run){
  if(run.phase==='done')return run.exit!==0?'修复退出异常':run.sessionPreserved===false?'原会话未保留':run.verified?'同会话修复已核验':'修复已结束 · 待核验'
  return ({reserved:'修复准备中',launched:'同会话修复中',failed:'修复启动失败',interrupted:'修复中断'})[run.phase]||'待核对'
 }
+function sessionStatus(r){
+ const saved=r.sessionRecorded===true?'会话 ID 已登记':r.sessionRecorded===false?'会话 ID 未登记':'未记录会话状态'
+ const expiry=r.expiresAt?(Date.now()<r.expiresAt?' · 封存至 '+new Date(r.expiresAt).toLocaleString():' · 封存期已过'):r.retentionUnknown?' · 封存期限待核实':''
+ return saved+expiry
+}
 function audit(r){
  const mode=r.released?(r.releaseReason==='retention'?(r.workArchive?'对话已过期 · 工作副本已保存':'对话已过期 · Git 已归档'):'已释放 · Git 已归档'):r.notStarted?'未启动':r.interrupted?'已中止':r.legacy?'旧版共享容器':r.sealed?(r.archived?'已封存 · Git 已归档':'已停止 · 待复核'):r.phase==='prepared'?'已准备 · 待启动':r.queued?'待创建':r.gitVerified?'独立容器 · 联网':'待核实'
- const expiry=r.expiresAt&&!r.released?'<span>对话到期 '+esc(new Date(r.expiresAt).toLocaleString())+'</span>':''
+ const session=!r.legacy&&!r.notStarted?'<span>'+esc(sessionStatus(r))+'</span>':''
  const state=r.gitVerified?(r.uncommitted?'有未提交改动':'工作树干净'):'Git 未核实'
  const short=x=>x?esc(x.slice(0,10)):'—'
- return '<div class="audit"><span class="badge '+(r.legacy||r.uncommitted||r.gitAudit==='review'?'warn':r.gitVerified?'ok':'')+'">'+mode+'</span>'+expiry+
+ return '<div class="audit"><span class="badge '+(r.legacy||r.uncommitted||r.gitAudit==='review'?'warn':r.gitVerified?'ok':'')+'">'+mode+'</span>'+session+
  (r.repair?'<span class="badge '+(r.repair.verified?'ok':'warn')+'">'+esc(repairLabel(r.repair))+(r.repair.phase==='launched'&&Number.isInteger(r.repair.callsObserved)?' · 已观察 '+fmt(r.repair.callsObserved)+' 次':'')+'</span>':'')+
  (r.emergency&&r.sealedCalls!==undefined?'<span>原封存 '+fmt(r.sealedCalls)+' 次 → 核验后 '+fmt(r.calls)+' 次 · 修复提交 <code>'+short(r.emergency.commitAfter)+'</code> · Git 审计与交接仍按原封存记录展示</span>':'')+
  '<span>'+state+'</span><span>容器 <code>'+esc(r.container||'—')+'</code></span><span>目录 <code>'+esc(r.dir||'—')+'</code></span>'+
@@ -33,16 +38,38 @@ function audit(r){
  '<span>提交 '+fmt(r.commitCount)+' 次</span><span>会话 '+fmt(r.sessions)+' 个</span></div>'
 }
 let lastCatalog=0
+let workspaceRequest=0
 async function workspaceList(){
+ const request=++workspaceRequest
  lastCatalog=Date.now()
  try{
    const {projects,measured}=await api('/workspaces')
+   if(request!==workspaceRequest)return
+   if(current.codexAccounts){
+     $('vault').textContent='仓库上限取自当前 Docker 配置 · '+clock(measured)
+     $('catalog').replaceChildren(...projects.map(p=>{
+       const row=document.createElement('div'),button=document.createElement('button')
+       row.className='repo'
+       for(const text of [p.project+' · '+p.count+' 批','基线 '+p.revision,'仓库上限 '+fmt(p.repoLimit)]){
+         const cell=document.createElement('span');cell.textContent=text;row.append(cell)
+       }
+       button.textContent='查看最近批次'
+       button.onclick=()=>{$('picker').value=p.id;$('picker').dispatchEvent(new Event('change'));$('controls').scrollIntoView()}
+       row.append(button);return row
+     }))
+     if(!projects.length)$('catalog').textContent='当前账号暂无仓库记录。'
+     return
+   }
    $('vault').textContent='断网基线 · 无宿主挂载 · '+clock(measured)
    $('catalog').innerHTML=projects.map(p=>'<div class="repo"><b>'+esc(p.project)+'</b><code>'+esc(p.branch||'—')+'</code><code>'+esc(p.head?.slice(0,12)||'—')+'</code><span class="badge '+(p.valid&&p.clean?'ok':'warn')+'">'+(!p.valid?'Git 异常':p.clean?'基线干净':'存在改动')+'</span></div>').join('')
- }catch{$('vault').textContent='基线不可用 · 暂停创建';$('catalog').textContent='请检查 pirten-vault-v2'}
+ }catch{
+   if(request!==workspaceRequest)return
+   $('vault').textContent=current.codexAccounts?'读取仓库记录失败':'基线不可用 · 暂停创建'
+   $('catalog').textContent=current.codexAccounts?'请检查 CLI 本地记录':'请检查 pirten-vault-v2'
+ }
 }
-function promptBlock(ref,label,summary=''){
- return '<details class="task" data-ref="'+esc(ref)+'"><summary><b>'+esc(label)+'</b><span>'+esc(summary)+'</span></summary><div class="tools"><small>展开读取…</small><button hidden>复制指令</button></div><pre></pre></details>'
+function promptBlock(ref,label,summary='',kind='instruction'){
+ return '<details class="task" data-kind="'+kind+'" data-ref="'+esc(ref)+'"><summary><b>'+esc(label)+'</b><span>'+esc(summary)+'</span></summary><div class="tools"><small>展开读取…</small><button hidden>复制指令</button></div><pre></pre></details>'
 }
 document.addEventListener('toggle',async e=>{
  const el=e.target
@@ -50,13 +77,15 @@ document.addEventListener('toggle',async e=>{
  el.dataset.loaded='1'
  const ref=el.dataset.ref,pre=el.querySelector('pre'),caption=el.querySelector('small'),copy=el.querySelector('button')
  try{
-   const result=await api((ref.includes('/')?'/instruction/':'/past/')+ref)
+   const isNote=el.dataset.kind==='handoff'
+   const result=await api((isNote?'/handoff/':ref.includes('/')?'/instruction/':'/past/')+ref)
+   copy.textContent=isNote?'复制交接':'复制指令'
    caption.textContent=result.kind
    pre.textContent=result.text||'没有可读取的用户指令'
    copy.hidden=!result.text
    copy.onclick=async()=>{
      try{await navigator.clipboard.writeText(pre.textContent);copy.textContent='已复制'}catch{copy.textContent='请选中文本复制'}
-     setTimeout(()=>copy.textContent='复制指令',1800)
+     setTimeout(()=>copy.textContent=isNote?'复制交接':'复制指令',1800)
    }
  }catch{caption.textContent='暂时无法读取，折叠后重新展开可重试';delete el.dataset.loaded}
 },true)
@@ -77,14 +106,51 @@ function renderGroups(b,rows){
  }
  $('parallelCards').innerHTML=cards.join('')
 }
+function codexRow(b,r){
+ const state=({queued:'排队中',running:'运行中',held:'暂缓',blocked:'受阻',unknown:'进程待核实',review:b.state==='applied'?'已暂存':'待审阅'})[r.state]
+ const stage=({normal:'正常',warn:'限制扩读',finish:'收尾',handoff:'交接',commit:'仅限提交',stop:'保护停止',invalid:'用量异常',offline:'离线'})[r.stage]
+ const issue=({PROGRESS_TIMEOUT:'等待模型响应超时',USAGE_TIMEOUT:'600 秒没有新增用量记录',TELEMETRY_UNAVAILABLE:'用量异常或旧版超时，需核对检查点'})[r.error]||r.error
+ const alert=[issue,r.earlyWarning?'输入增长预警':'',r.short?'短会话，暂停后续派发':'',r.calls!==null&&!r.usageHealthy?'计数待核实':'',
+   r.pendingTools?'工具待返回 '+fmt(r.pendingTools):'',r.unmatchedTools?'未配对 '+fmt(r.unmatchedTools):''].filter(Boolean)
+ const ref=b.id+'/'+r.slot
+ const task=promptBlock(ref,'查看计划任务书','任务 '+r.item+' · 独占文件与验收条件')
+ const note=r.handoffExists?promptBlock(ref,'查看交接正文','展开核对摘要，不生成回执','handoff'):''
+ const available=r.usageHealthy?'距保护停止 '+fmt(Math.max(0,86-r.calls))+' 次 / '+fmt(Math.max(0,225000-r.peakInput))+' 输入':'保护余量待核实'
+ const cls=r.state==='blocked'?'bad':alert.length||['held','unknown'].includes(r.state)?'warn':b.state==='applied'?'ok':''
+ return '<div class="row"><div><strong>'+esc(r.slot)+'</strong><p><span class="badge '+cls+'">'+state+'</span></p><small>计划项 '+fmt(r.item)+'</small></div>'+
+   gauge('API 调用',r.calls,100,18,'',r.calls===null?'暂无统计':r.calls>=18?'达到 18 次':'低于 18 次')+
+   gauge('单次输入峰值',r.peakInput,250000,180000,'green','最近输入 '+fmt(r.lastInput))+
+   '<div><small>预算阶段</small><p><strong>'+(stage||'—')+'</strong></p><small>'+available+'</small></div>'+
+   '<div><small>补丁涉及文件</small><p><strong>'+fmt(r.changed)+'</strong></p><small>'+(r.patch?'已记录补丁摘要':'暂无补丁摘要')+'</small></div>'+
+   '<div class="audit"><span>'+esc(sessionStatus(r))+'</span><span>交接正文 '+(r.handoffExists?'已登记':'未确认')+'</span><span>补丁审计 '+(r.state==='review'?'通过，仍需业务验收':'未确认通过')+'</span><span>工具待返回 '+fmt(r.pendingTools)+' · 未配对 '+fmt(r.unmatchedTools)+'</span></div>'+
+   (alert.length?'<div class="issue">'+esc(alert.join(' · '))+'</div>':'')+task+note+'</div>'
+}
+function codexSummary(b,rows){
+ $('rollup').hidden=!b
+ $('project').textContent=b?'槽位详情 · '+b.project:'暂无批次'
+ const state=({pending:'运行中',interrupted:'运行状态待核实',applied:'已暂存',review:'待审阅',blocked:'受阻'})[b?.state]||'空闲'
+ $('state').textContent=state
+ $('state').className='badge '+(b?.state==='applied'?'ok':b&&!b.active?'warn':'')
+ $('meta').textContent=b?[b.id.slice(0,16),'基线 '+b.revision,b.model,b.effort,date(b.start)].filter(Boolean).join(' · '):''
+ if(!b)return []
+ const count=state=>rows.filter(r=>r.state===state).length
+ $('rollup').querySelector('h2').textContent='派发时的并发限制'
+ $('rollState').textContent='本批上限 '+b.parallel
+ $('rollSummary').textContent=['计划请求 '+fmt(b.requestedParallel),'账号 '+fmt(b.accountLimit),'仓库 '+fmt(b.repoLimit),'本阶段独立任务 '+rows.length,'后续依赖 '+fmt(b.remaining)].join('　·　')
+ $('rollTests').textContent='取四项中的最小值。旧批次缺失的数值显示为 —。'+(b.state==='interrupted'?'请在 CLI 核对 status 和 recover。':b.state==='applied'?'暂存不代表已提交。':'请在 CLI 核对交接、补丁和测试结果。')
+ return [['运行中',fmt(b.running),'排队 '+b.queued+' · 暂缓 '+count('held')],['并发峰值',fmt(b.peakRunning),'按 CLI 运行状态统计'],
+   ['补丁审计通过',count('review')+' / '+rows.length,'受阻 '+count('blocked')+' · 待核实 '+count('unknown')],
+   ['已登记交接正文',rows.filter(r=>r.handoffExists).length+' / '+rows.length,'需逐份核对内容']]
+}
 function render(b,data){
  const pending=b?.state==='pending'
  const rows=data.rows, values=rows.filter(r=>Number.isInteger(r.calls))
  const totals=k=>values.length?fmt(values.reduce((a,r)=>a+(r[k]||0),0)):'—'
  const hits=values.filter(r=>r.calls>=18).length
  const peaks=values.map(r=>r.peakInput).filter(Number.isFinite)
- const c=data.classification
+ const c=data.classification,codex=current.codexAccounts
  const cards=[
+ ...(codex?codexSummary(b,rows):[]),
  ...(c?[
  ['运行中',c.running,'其余未启动或待核实 '+c.other],
  ['响应流中断',c.stream,'解码 '+c.DECODE+' · 发送 '+c.SEND+' · 断开 '+c.DISCONNECTED],
@@ -92,20 +158,24 @@ function render(b,data){
  ['Git 审计通过',c.verified,'另需核对交接与业务验收']]:[]),
  ['批次调用总数',totals('calls'),values.length+' / '+rows.length+' 个槽位有记录'],
  ['达到 18 次',values.length?hits+' / '+values.length:'—','按有记录的槽位统计'],
+ codex?['短会话',rows.filter(r=>r.short).length,'按终态标记统计']:
  [rows.some(r=>r.emergency)?'原封存工具调用':'工具调用',totals('tools'),'收到 '+totals('toolResults')+' 次工具结果'],
  ['最高单次输入',peaks.length?fmt(Math.max(...peaks)):'—','上下文上限 250K tokens'],
- ['执行并发峰值',fmt(data.peaks?.executing),'实际启动 '+fmt(data.started?.executing)+' / '+rows.length+' 个槽位'],
- ['容器准备峰值',fmt(data.peaks?.prepared),'进入执行的阶段单独统计']]
- $('summary').innerHTML=cards.map(([name,value,sub])=>'<article><span class="muted">'+name+'</span><b>'+value+'</b><small>'+sub+'</small></article>').join('')
+ ...(codex?[]:[['执行并发峰值',fmt(data.peaks?.executing),'实际启动 '+fmt(data.started?.executing)+' / '+rows.length+' 个槽位'],
+ ['容器准备峰值',fmt(data.peaks?.prepared),'进入执行的阶段单独统计']])]
+ $('summary').innerHTML=codex&&!b?'':cards.map(([name,value,sub])=>'<article><span class="muted">'+name+'</span><b>'+value+'</b><small>'+sub+'</small></article>').join('')
  renderGroups(b,rows)
- const series=b?.progress
- $('project').textContent=b?.layout?'分组执行明细 · '+b.layout.slots+' 项':series?'第 '+series.batch+' 批 · 前批已合并 '+series.previous+' 项 · 本批 '+b.slots.length+' 项'+(series.fixed?' · 本批之后还有 '+series.remaining+' 项':''):b?.project||'暂无批次'
- $('state').textContent=labels[b?.state]||'空闲'
- $('state').className='badge '+(b?.state==='finished'?'ok':b&&!pending?'warn':'')
- $('meta').textContent=b?(b.revision?'起始版本 '+b.revision+'　·　':'')+date(b.start)+'　·　'+b.id.slice(0,10)+'　·　'+rows.length+' 个槽位　·　'+(b.account==='commandcode'?'CommandCode · DeepSeek V4.1 Flash · high':(current.accounts?.find(a=>a.id===b.account)?'Pirten · '+current.accounts.find(a=>a.id===b.account).name+' · high':'历史账号未记录')):''
+ if(!codex){
+   const series=b?.progress
+   $('project').textContent=b?.layout?'分组执行明细 · '+b.layout.slots+' 项':series?'第 '+series.batch+' 批 · 前批已合并 '+series.previous+' 项 · 本批 '+b.slots.length+' 项'+(series.fixed?' · 本批之后还有 '+series.remaining+' 项':''):b?.project||'暂无批次'
+   $('state').textContent=labels[b?.state]||'空闲'
+   $('state').className='badge '+(b?.state==='finished'?'ok':b&&!pending?'warn':'')
+   $('meta').textContent=b?(b.revision?'起始版本 '+b.revision+'　·　':'')+date(b.start)+'　·　'+b.id.slice(0,10)+'　·　'+rows.length+' 个槽位　·　'+(b.account==='commandcode'?'CommandCode · DeepSeek V4.1 Flash · high':(current.accounts?.find(a=>a.id===b.account)?'Pirten · '+current.accounts.find(a=>a.id===b.account).name+' · high':'历史账号未记录')):''
+ }
  const open=[...$('rows').querySelectorAll('details[open]')]
  const template=document.createElement('template')
  template.innerHTML=rows.map((r,index)=>{
+   if(codex)return codexRow(b,r)
    const slotLabel=(b?.layout?'第 '+(Math.floor(index/b.layout.size)+1)+' 组 · ':'')+esc(r.slot)
    const task=promptBlock((r.sourceBatch||b.id)+'/'+r.slot,r.queued||r.notStarted?'计划指令 · 未下发':r.interrupted?'任务指令 · 已中止':'查看下发指令',r.summary)
    const alerts=(r.flags||[]).filter(f=>!pending||['handoff_required','limit_reached','outside_ownership'].includes(f))
@@ -131,7 +201,7 @@ function render(b,data){
         '</small><br><small>'+(r.handoffExists?'交接文件存在':'交接文件待核验')+'</small></div>'+
      '<div><small>'+(r.emergency?'原封存':'')+'提交变更</small><p><strong>'+fmt(r.changed)+' 个文件</strong></p><small>未提交 '+fmt(r.dirtyCount)+' 个 · 越界 '+fmt(r.outside)+' 个'+(r.supplemented?' · 补充审计':'')+'</small></div>'+
      task+audit(r)+(r.rulesVerified?'<div class="issue">AGENTS.md 与 SKILL.md 校验一致'+(r.handoffReminded?' · 已提醒补写交接':'')+'</div>':'')+(r.completion?'<div class="issue">DSH 任务判断 · '+esc(({complete:'已完成',continue:'需要接续',blocked:'受阻',uncertain:'证据不足',pending:'等待 DSH 读交接',unknown:'缺少可用交接正文',notStarted:'未启动'})[r.completion.state]||'待核验')+' '+esc(r.completion.reason||'')+'</div>':'')+(r.error?'<div class="issue">'+esc([r.error.stage,r.error.code,r.error.message,r.error.details].filter(Boolean).join(' · '))+'</div>':'')+(alerts.length?'<div class="issue">⚠ '+alerts.map(f=>esc(flags[f]||f)).join(' · ')+'</div>':'')+'</div>'
- }).join('')||'通过插件启动任务后，这里会自动显示调用状态。'
+ }).join('')||(codex?'当前账号还没有运行记录。使用 --account 启动 Docker 批次后，这里会自动显示进度。':'通过插件启动任务后，这里会自动显示调用状态。')
  for(const el of template.content.querySelectorAll('details')){
     const existing=open.find(o=>o.dataset.ref===el.dataset.ref&&o.querySelector('b').textContent===el.querySelector('b').textContent)
     if(existing)el.replaceWith(existing)
@@ -146,7 +216,7 @@ async function historyChart(){
    if(ticket!==historyRequest)return
    const max=Math.max(50,...recent.map(r=>r.calls))
    $('hist').textContent=recent.length+' 份记录 · '+recent.filter(r=>r.calls>=18).length+' 份达到 18 次 · '+recent.filter(r=>r.calls<18).length+' 份低于 18 次'
-   $('bars').innerHTML=recent.length?'<em style="bottom:'+18/max*100+'%"></em>'+recent.reverse().map((r,i)=>'<div class="col '+(r.calls<18?'low':'')+'" title="调用 '+fmt(r.calls)+' 次 · 工具 '+fmt(r.tools)+' 次 · 输入峰值 '+fmt(r.peakInput)+'" style="height:'+Math.max(1,r.calls/max*100)+'%"><b>'+fmt(r.calls)+'</b><small>'+(i+1)+'</small></div>').join(''):'暂无会话'
+   $('bars').innerHTML=recent.length?'<em style="bottom:'+18/max*100+'%"></em>'+recent.reverse().map((r,i)=>'<div class="col '+(r.calls<18?'low':'')+'" title="调用 '+fmt(r.calls)+' 次'+(r.tools==null?'':' · 工具 '+fmt(r.tools)+' 次')+' · 输入峰值 '+fmt(r.peakInput)+'" style="height:'+Math.max(1,r.calls/max*100)+'%"><b>'+fmt(r.calls)+'</b><small>'+(i+1)+'</small></div>').join(''):'暂无会话'
    $('bars').querySelectorAll('.col').forEach((bar,i)=>{
      const item=recent[i]
      bar.tabIndex=0;bar.setAttribute('role','button');bar.setAttribute('aria-label','第 '+(i+1)+' 条，查看指令')
@@ -159,7 +229,7 @@ async function historyChart(){
    })
    $('sample').textContent='虚线标记 18 次　·　'+clock(measured)+' 采样'
    lastHistory=Date.now()
- }catch{if(ticket!==historyRequest)return;$('hist').textContent='历史数据暂不可用，请检查 Docker 和隔离区';$('bars').innerHTML='';$('sample').textContent=''}
+ }catch{if(ticket!==historyRequest)return;$('hist').textContent=current.codexAccounts?'历史数据暂不可用，请检查 CLI 本地记录':'历史数据暂不可用，请检查 Docker 和隔离区';$('bars').innerHTML='';$('sample').textContent=''}
 }
 function rollSummary(a,low=a.below18){
  return ['目标 '+a.target,'已启动 '+a.started+' / '+a.total,'归档 '+a.verified,'失败 '+a.failed,'低于 18 次 '+low,'限流 '+a.limited,'已释放 '+a.released].join('　·　')
@@ -170,13 +240,14 @@ async function refresh(force=false,snapshot=null){
  $('refresh').disabled=true
  try{
    const payload=snapshot||await api('/batches')
+   if(current&&payload.rev<current.rev)return
    updateControls(payload)
    const {batches,limit,occupied,preparations=[]}=payload
    const receipts=batches.filter(b=>b.repairVersion).map(b=>b.repairVersion).sort().join()
    const changed=receipts!==lastReceipts
    lastReceipts=receipts
    const repairKey=[payload.repairRevision,receipts,limit,occupied].join('|')
-   if(force||repairKey!==lastEmergencyKey||Date.now()-lastEmergency>15000)void loadEmergency(repairKey)
+   if(!payload.codexAccounts&&(force||repairKey!==lastEmergencyKey||Date.now()-lastEmergency>15000))void loadEmergency(repairKey)
    const phase={queued:'等待',source:'取源',workspace:'验证工作区',toolchain:'构建工具',complete:'已完成'}
    const label={pending:'进行中',ready:'已就绪',failed:'已停止',unknown:'待核实'}
    $('preparing').hidden=!preparations.length
@@ -186,11 +257,30 @@ async function refresh(force=false,snapshot=null){
      row.textContent=[date(p.at),p.requestedBuild?'取源与配置工具':'取源',p.revision,phase[p.stage],label[p.status],tools,p.error].filter(Boolean).join('　·　')
      return row
    }))
-   const matches=initialBatch?batches.filter(x=>x.id.startsWith(initialBatch)):[]
+   const matches=initialBatch?batches.filter(x=>x.id.startsWith(initialBatch)||payload.codexAccounts&&x.id.slice(4).startsWith(initialBatch)):[]
    const id=matches.length===1?matches[0].id:$('picker').value
    initialBatch=''
    const selected=batches.find(b=>b.id===id)
    let b=selected||batches[0]
+   const options=[new Option('自动跟随最新批次',''),...batches.map(x=>new Option((x.layout?x.layout.groups+' 组并发 · ':x.progress?'第 '+x.progress.batch+' 批 · ':'')+x.project+' · '+(payload.codexAccounts?x.id.slice(4,12)+' · ':'')+date(x.start),x.id))]
+   if(matches.length===1||$('picker').length!==options.length||options.some((o,i)=>o.value!==$('picker').options[i]?.value)){
+     $('picker').replaceChildren(...options);$('picker').value=selected?.id||''
+   }
+   if(payload.codexAccounts){
+     const key=batches.map(x=>x.id+':'+x.state).join('|')
+     if(force||key!==lastCodexHistory||Date.now()-lastCatalog>10000)void workspaceList()
+     if(force||key!==lastCodexHistory||Date.now()-lastHistory>48000){lastCodexHistory=key;lastHistory=Date.now();void historyChart()}
+     if(!snapshot||force||lastBatch!==b?.id||lastData!==b?.updated||lastState!==b?.state){
+       const data=b?await api('/batch/'+b.id):{rows:[]}
+       if(payload.account!==current.account)return
+       render(b,data);lastBatch=b?.id;lastData=b?.updated;lastState=b?.state
+     }
+     $('live').textContent=payload.incomplete?'●　部分记录不可用':batches.some(x=>x.active)?'●　有活动批次':'●　当前空闲'
+     $('live').className='push'+(payload.incomplete?' off':'')
+     $('stamp').textContent='当前账号 · '+batches.length+' 个本机批次　·　检查 '+clock(Date.now())
+     $('error').textContent=payload.incomplete?'部分记录不可读或超出显示范围，统计可能不完整。':''
+     return
+   }
    if(remedyId!==b?.id){
      tracking=null
      remedyRows.clear()
@@ -209,10 +299,6 @@ async function refresh(force=false,snapshot=null){
      $('rollState').className='badge '+(a.eligible?'ok':a.closed?'warn':'')
      $('rollSummary').textContent=rollSummary(a)
      $('rollTests').textContent=[group.ids.length+' 个批次',a.closed?'执行峰值 '+a.peak:'运行数按实时统计',a.collected?'合并 '+a.collected+' 项':'',t?'回归通过 '+t.passed+' / '+t.total+'，待办 '+t.todo:'',a.error||'',a.partial?'保留独立结果，未发布完整基线':'',a.published?'已更新隔离基线':''].filter(Boolean).join('　·　')
-   }
-   const options=[new Option('自动跟随最新批次',''),...batches.map(x=>new Option((x.layout?x.layout.groups+' 组并发 · ':x.progress?'第 '+x.progress.batch+' 批 · ':'')+x.project+' · '+date(x.start),x.id))]
-   if(matches.length===1||$('picker').length!==options.length||options.some((o,i)=>o.value!==$('picker').options[i]?.value)){
-     $('picker').replaceChildren(...options);$('picker').value=selected?.id||''
    }
    if(matches.length===1&&!$('remedy').hidden)$('inspectRemedy').click()
    else if(tracking)void trackTakeover(tracking)
@@ -252,8 +338,9 @@ async function refresh(force=false,snapshot=null){
    if(again){again=false;refresh(true)}
  }
 }
-let initialBatch=/^#[0-9a-f]{6,64}$/.test(location.hash)?location.hash.slice(1):''
-if(location.port==='18734'){
+let lastCodexHistory,lastState
+let initialBatch=/^#(?:run-)?[0-9a-f]{6,64}$/.test(location.hash)?location.hash.slice(1):''
+if(location.port==='18734'&&!document.querySelector('.codex-accounts')){
  document.querySelector('h1').textContent='封存任务补救'
  $('profiles').style.display='none'
  $('capacity').style.display='none'
@@ -461,7 +548,7 @@ $('emergencyRows').addEventListener('click',async e=>{
    try{
      const r=await accountPost('/emergency',{action:'inspect',batch,slot})
      $('emergencyMessage').textContent=r.eligible
-       ?('可修复：会话 '+r.session?.id+'，实际调用 '+r.session?.calls+' 次；'+(r.git?.recordStale?'封存记录落后于容器，但改动均在独占清单内；':'')+'未提交文件 '+r.git?.dirtyFiles?.length+' 个')
+       ?('会话身份已核验，实际调用 '+r.session?.calls+' 次，'+(r.git?.recordStale?'封存记录落后于容器，但改动均在独占清单内；':'')+'未提交文件 '+r.git?.dirtyFiles?.length+' 个')
        :('不可修复：'+(r.blocked||'未知')+(r.detail?' · '+r.detail:''))
      if(r.governorMatches===true||r.governorNote)$('emergencyMessage').textContent+=' · '+(r.governorNote||'预算脚本版本一致')
    }catch{$('emergencyMessage').textContent='现场核对失败，保留封存状态。'}
@@ -489,6 +576,27 @@ let timer,stream,lastBatch,lastData,current,dirtyLimit=false,saving=false
 let managing=false,chosen=null
 function updateAccounts(x){
  if(!x.accounts)return
+ if(x.codexAccounts&&!$('profiles').dataset.codex){
+   $('profiles').dataset.codex='1'
+   const windows=x.credentialStore==='dpapi'
+   const edition=(windows?'Windows':'Linux')+' · Codex CLI-Web '+x.version
+   document.title='Pirten · '+edition
+   document.getElementById('edition').textContent=' /　'+edition
+   document.querySelector('h1').textContent='调用监控'
+   $('profiles').querySelector('strong').textContent='当前账号'
+   $('profileForm').querySelector('small').textContent='选择 Pirten Free 或开发者计划 WebSocket 的官方 .sh 文件（最多 128 KB）。只提取配置，不执行脚本。'+(windows?'凭据使用 Windows 当前用户的 DPAPI 加密保存。':'凭据保存在当前 Linux 用户的内核密钥环，最长 6 小时，重启失效。')+'备注保留，仅用汉字、英文字母、数字或空格，请勿填写密钥。'
+   $('saveAccount').textContent=windows?'加密导入':'临时导入'
+   $('message').textContent=''
+   $('workspaces').querySelector('h2').textContent='使用此账号的仓库'
+   $('bindings').textContent='按仓库路径摘要区分，显示最近批次的基线'
+   $('vault').textContent='正在读取本机配置…'
+   document.querySelector('label[for="limit"]').textContent='账号并发上限'
+   $('accountNote').textContent='仅显示当前账号通过 --account 派发的 Docker 批次。导入后请单独切换。'
+   $('profileForm').hidden=x.accounts.length>1
+   $('importToggle').setAttribute('aria-expanded',String(!$('profileForm').hidden))
+   $('histHelp').textContent='按批次启动时间排列 · 点击查看任务书'
+   document.querySelector('footer').textContent='终端入口　'+(windows?'.\\codex\\pirten.ps1':'./codex/pirten')+' panel　·　调用次数来自 CLI 记录，平台计费和判分以服务端为准。'
+ }
  const active=x.accounts.find(a=>a.id===x.account)
  if(!active)return
  const locked=!!x.occupied||x.batches.some(b=>b.state==='pending')
@@ -499,22 +607,37 @@ function updateAccounts(x){
    $('accounts').dataset.list=signature
  }
  $('accounts').value=chosen||x.account
- $('accounts').disabled=managing
- $('switchAccount').disabled=managing||locked||$('accounts').value===x.account
+ $('accounts').disabled=managing||saving
+ $('switchAccount').disabled=managing||saving||locked||!$('accounts').value||$('accounts').value===x.account
  $('switchAccount').title=locked?'运行中或有排队批次，暂不能切换':''
- $('saveAccount').disabled=managing
+ $('saveAccount').disabled=managing||saving
  if(!$('accountLimit').length)$('accountLimit').replaceChildren(...x.levels.map(n=>new Option(n,n)))
  if(locked&&chosen&&!managing)$('accountNote').textContent='请等待运行中和排队的批次结束，再切换账号。'
 }
 async function accountPost(url,payload){
  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Pirten-View':'1'},body:JSON.stringify(payload)})
- if(!r.ok)throw Error()
+ if(!r.ok){
+   const reply=await r.json().catch(()=>({}))
+   throw Error(reply.code||'HTTP_'+r.status)
+ }
  return r.json()
 }
+const importErrors=new Map([
+ ['INVALID_FIELDS','备注限 1 到 24 个汉字、英文字母、数字或空格。请检查并发上限。'],
+ ['UNSUPPORTED_ENDPOINT','仅支持 Pirten Free 或开发者计划 WebSocket 的官方地址。'],
+ ['INVALID_SCRIPT','请使用包含地址和密钥的完整官方 .sh 文件。开发者计划还需要 actor 授权字段。'],
+ ['DUPLICATE_NAME','备注已存在，请换一个备注。'],['STALE','页面信息已过期，请刷新重试。'],
+ ['DPAPI','本机加密失败。请检查 Windows 用户、Python 和安装目录。'],
+ ['PROFILE_LIMIT','测试账号数量已达上限。'],['KEYRING','Linux 密钥环写入失败。请检查服务权限和 keyutils。'],
+ ['SAVE_FAILED','本机保存失败，请检查账号目录是否可写。'],['HTTP_403','请通过 http://127.0.0.1:18732/ 打开本机面板。'],
+ ['HTTP_413','文件过大，请选择较小的官方 .sh 配置文件。']
+])
 $('accounts').onchange=()=>{
- chosen=$('accounts').value
- $('accountNote').textContent='切换后，后续任务使用新账号。当前没有执行任何切换。'
- updateAccounts(current)
+ chosen=$('accounts').value===current.account?null:$('accounts').value
+ dirtyLimit=false
+ $('message').textContent=''
+ $('accountNote').textContent=chosen?'尚未切换。切换后可调整该账号的并发上限。':'已选中当前生效账号。'
+ updateControls(current)
 }
 $('importToggle').onclick=()=>{
  const form=$('profileForm')
@@ -525,28 +648,28 @@ $('importToggle').onclick=()=>{
 $('switchAccount').onclick=async()=>{
  if(!chosen||managing||!current)return
  const to=current.accounts.find(a=>a.id===chosen)
- if(!to||!confirm('切换至「'+to.name+'」并恢复 '+to.limit+' 并发？旧账号的未启动计划将无法使用新账号执行。'))return
- managing=true; updateAccounts(current)
+ if(!to||!confirm(current.codexAccounts?'切换至「'+to.name+'」？仅影响后续显式指定面板账号的任务。':'切换至「'+to.name+'」并恢复 '+to.limit+' 并发？旧账号的未启动计划将无法使用新账号执行。'))return
+ managing=true; updateControls(current)
  try{
    await accountPost('/account-switch',{id:chosen,rev:current.rev})
    chosen=null;dirtyLimit=false
    $('accountNote').textContent='已切换至 '+to.name+'。没有自动派发任务。'
  }catch{$('accountNote').textContent='未切换。请检查是否有活动批次或其他页面已更新设置。'}
- finally{managing=false;updateAccounts(current);refresh(true)}
+ finally{managing=false;updateControls(current);refresh(true)}
 }
 $('saveAccount').onclick=async()=>{
  const f=$('scriptFile').files[0],name=$('accountName').value.trim(),limit=Number($('accountLimit').value)
  const note=$('accountNote')
  if(!current||managing)return
  if(!f||!/[.]sh$/i.test(f.name)||f.size>131072||!f.size||!name){note.textContent='请选择不超过 128 KB 的 .sh 文件，并填写账号备注。';return}
- managing=true;updateAccounts(current);note.textContent='正在本机解析并加密…'
+ managing=true;updateControls(current);note.textContent='正在本机处理…'
  try{
   const result=await accountPost('/account-import',{name,limit,rev:current.rev,script:await f.text()})
-  chosen=result.id
-  note.textContent=(result.duplicate?'已找到相同账号，未重复保存。':'已加密保存。')+'当前账号未变，可从列表选择后切换。'
+  chosen=result.id===current.account?null:result.id;dirtyLimit=false
+  note.textContent=(result.temporary?'已存入内核密钥环，最长保留 6 小时。':result.duplicate?'已找到相同账号，未重复保存。':'已加密保存。')+'当前账号未变，可从列表选择后切换。'
   $('profileForm').hidden=true;$('importToggle').setAttribute('aria-expanded','false');$('accountName').value=''
- }catch{note.textContent='导入失败。请核对脚本格式、备注是否重复、配置版本和本机加密状态。'}
- finally{$('scriptFile').value='';managing=false;updateAccounts(current);refresh(true)}
+ }catch(error){note.textContent=current.codexAccounts?'导入失败。'+(importErrors.get(error.message)??'无法连接本机服务，请刷新重试。'):'导入失败。请核对脚本格式、备注是否重复、配置版本和本机加密状态。'}
+ finally{$('scriptFile').value='';managing=false;updateControls(current);refresh(true)}
 }
 $('releaseTransport').onclick=async()=>{
  const guard=current?.transport
@@ -569,54 +692,84 @@ $('togglePause').onclick=async()=>{
  finally{changingPause=false;refresh(true)}
 }
 function updateControls(x){
+ if(current&&x.rev<current.rev)return
+ const switched=current&&current.account!==x.account
+ if(switched){
+   dirtyLimit=false;chosen=null
+   $('message').textContent=''
+   $('accountNote').textContent='已切换至 '+x.accounts.find(a=>a.id===x.account).name+'。没有自动派发任务。'
+   if(x.codexAccounts){
+     historyRequest++;workspaceRequest++;lastCodexHistory=null;lastBatch=null;lastData=null;lastState=null
+     $('picker').value=''
+     for(const id of ['summary','rows','bars','past','meta','hist','sample','project','state','catalog','vault'])$(id).replaceChildren()
+     $('rollup').hidden=true
+   }
+ }else if(current&&x.rev!==current.rev&&!saving){
+   $('message').textContent=dirtyLimit?'设置已在其他页面更新。已放弃旧选择，请重新核对上限。':''
+   dirtyLimit=false
+ }
+ const unavailable=x.codexAccounts&&x.account==='original'
+ const pending=chosen&&chosen!==x.account
  const until=x.operatorUntil
  $('manualTitle').textContent=until?'当前账户新派发已暂停':'新会话保护'
  $('manualMessage').textContent=until?'本机暂停到 '+date(until)+'。在途请求继续。请先核对 Pirten 待判会话和最近 20 条记录。':'可暂停当前账户 24 小时。保留在途请求和并发设置。'
  $('togglePause').textContent=until?'核对后解除暂停':'暂停新派发 24 小时'
- $('togglePause').disabled=changingPause||!Number.isSafeInteger(until)
+ if(x.codexAccounts){
+   $('manualPause').hidden=unavailable
+   $('manualMessage').textContent=until?'已暂停此账号的新批次，直到 '+date(until)+'。解除后不会自动派发。':'只暂停此账号后续的 run 和 next，当前批次可继续。'
+ }
+ $('togglePause').disabled=changingPause||managing||unavailable||!!pending||!Number.isSafeInteger(until)
  if(until){recovery=null;$('resumeRemedy').hidden=true}
- if(current&&x.rev<current.rev)return
  if('bindings' in x){
    const b=x.bindings
    $('bindings').textContent=b?'自动绑定 '+b.bound+' / '+b.total+' 个工作区 · '+b.sessions+' 个已登记会话'+(b.failed?' · '+b.failed+' 个待重试':''):'等待 DSH 登记工作区'
  }
- if(current&&current.account!==x.account){dirtyLimit=false;chosen=null}
  if('transport' in x){
    const g=x.transport
-   $('transport').hidden=!g?.paused
+   $('transport').hidden=!g?.paused&&!x.quotaPaused
    $('releaseTransport').disabled=!!x.occupied||!g?.revision
    $('transportMessage').textContent=g?.unavailable?'无法核实断流记录，保留现场，检查本机存储。':
      g?.paused?'本账户当前接口在 '+g.windowSeconds+' 秒窗口内记录 '+g.count+' 个独立槽断流。阈值 '+g.threshold+'。在途任务继续，空闲后可解除。':''
  }
+ if(x.codexAccounts&&(!$('transport').hidden)){
+   $('transportMessage').textContent=[x.quotaPaused?'CLI 已记录限流。':'',x.transport?.unavailable?'断流记录不可读。':x.transport?.paused?'CLI 已触发断流保护。':'','请在 CLI 核对状态后单独处理。手动解除账号暂停不会清除这些记录。'].join('')
+ }
  current=x
  updateAccounts(x)
  if(!$('limit').options.length)$('limit').replaceChildren(...x.levels.map(n=>new Option(n,n)))
- for(const o of $('limit').options)o.disabled=x.account==='developer'&&Number(o.value)>2
+ for(const o of $('limit').options)o.disabled=x.account==='developer'&&Number(o.value)>x.developerLimit
  if(!dirtyLimit)$('limit').value=x.limit
- $('limit').disabled=saving
- $('apply').disabled=saving||Number($('limit').value)===x.limit
- $('used').textContent='占用 '+x.occupied+' / '+x.limit
+ $('limitTarget').textContent='生效账号　'+x.accounts.find(a=>a.id===x.account).name
+ $('limit').disabled=saving||managing||!!pending||unavailable
+ $('apply').disabled=$('limit').disabled||!dirtyLimit||Number($('limit').value)===x.limit
+ $('used').textContent=unavailable?'未选择账号':'占用 '+x.occupied+' / '+x.limit
  if('running' in x)$('activeCount').textContent='运行 '+fmt(x.running)+(x.repairing?' · 修复 '+x.repairing:'')
  $('waiting').textContent='等待 '+fmt(x.queued)
- if(x.occupied>x.limit)$('message').textContent='正在降档，现有任务继续，名额降至上限以下后再启动新任务。'
+ if(pending)$('message').textContent='所选账号尚未生效。请先切换账号，再修改设置。'
+ else if(unavailable)$('message').textContent='导入账号并切换后，可设置并发上限。'
+ else if(!dirtyLimit&&!$('message').textContent)$('message').textContent=x.codexAccounts?'修改仅用于新批次。实际并发还受仓库上限、计划和任务依赖约束。':'上限对所有对话生效。降档不打断正在执行的任务。'
+ if(!pending&&x.occupied>x.limit)$('message').textContent=x.codexAccounts?'新上限将在下一批生效，当前批次继续。':'正在降档，现有任务继续，名额降至上限以下后再启动新任务。'
 }
 $('limit').onchange=()=>{
- dirtyLimit=true
- $('apply').disabled=Number($('limit').value)===current.limit
+ if(!current||$('limit').disabled)return
+ dirtyLimit=Number($('limit').value)!==current.limit
+ $('apply').disabled=!dirtyLimit
  $('message').textContent='当前上限 '+current.limit+'，选中 '+$('limit').value+'。更新不会增加已授权的任务数量。'
 }
 $('apply').onclick=async()=>{
- const limit=Number($('limit').value),rev=current.rev
+ if(!current||!dirtyLimit||$('limit').disabled||$('apply').disabled)return
+ const limit=Number($('limit').value),{rev,account}=current
  const higher=limit>current.confirmed
  if(higher&&!confirm('此前确认的账户额度为 '+current.confirmed+' 并发。请先核实平台已允许 '+limit+' 并发。确认已获此额度并更新？'))return
  saving=true;updateControls(current)
  try{
-  const r=await fetch('/limit',{method:'POST',headers:{'Content-Type':'application/json','X-Pirten-View':'1'},body:JSON.stringify({limit,rev,confirmQuota:higher?limit:undefined})})
+  const r=await fetch('/limit',{method:'POST',headers:{'Content-Type':'application/json','X-Pirten-View':'1'},body:JSON.stringify({account,limit,rev,confirmQuota:higher?limit:undefined})})
   if(!r.ok)throw Error()
   const next=await r.json()
   dirtyLimit=false
+  if(account!==current.account||next.rev<current.rev)return
   updateControls({...current,...next})
-  $('message').textContent=current.occupied>limit?'上限已降低。等待运行中任务自然结束。':'已保存全局上限 '+limit+'，所有对话共享，不会自动创建任务。'
+  $('message').textContent=current.codexAccounts?'已保存账号上限 '+limit+'，仅用于后续显式指定此账号的批次。':current.occupied>limit?'上限已降低。等待运行中任务自然结束。':'已保存全局上限 '+limit+'，所有对话共享，不会自动创建任务。'
  }catch{$('message').textContent='设置未保存。其他页面可能已更新，请核对当前上限后重试。';dirtyLimit=false}
  finally{saving=false;updateControls(current);refresh(true)}
 }
@@ -629,6 +782,7 @@ function schedule(){
    stream.onmessage=e=>{
      const frame=JSON.parse(e.data)
      $('pulse').textContent='● 实时 '+clock(frame.at)
+     if(busy&&current&&current.account!==frame.account)again=true
      updateControls(frame)
      refresh(false,frame)
    }
@@ -652,4 +806,4 @@ $('timer').onchange=()=>{
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('timer').value!=='0')refresh()})
 schedule()
 refresh()
-loadEmergency()
+if(!document.querySelector('.codex-accounts'))loadEmergency()

@@ -19,6 +19,8 @@ description: 用于 Pirten 隔离开发、并发研究和已有任务接续。
 
 pirten_plan 预检分工。usePlan=true 使用同轮预检结果。同文件的不同目标按依赖顺序分批，独立文件可并行。pirten_status 展示进度。pirten_result 读取交接和证据，按 submitItems 逐项给出 decision 和 reason。已验收、仍有授权的待办可用 nextBatch=true 接续。
 
+开发批次 published=true 后，需要运行项目测试时可在原会话单独调用 pirten_result(verify="python-unittest") 或 pirten_result(verify="node-test")。在断网容器运行已合并快照 tests/ 下的测试。用 projectTests.revision、testedAt、exit、passed、failed、skipped 和 ok 汇报版本、时间和结论。后续 status 和 result 可读取此版本最近一次复测，缺失时只能说明尚无可核验记录。复测不改写交接、审计和调用数。
+
 ## 排障与维护
 
 pirten_diagnose 返回错误链和审计信息。可以查宿主日志、修复代码、补测试并验证。接口返回的错误只描述这次调用。pirten_recover 的 inspect 查看可恢复项，merge 仅验证合并，resume 以新会话接续。原线程修复入口在面板的「封存会话紧急修复」。按实际未完成工作决定是否接续。通用项目可接续核实过的失败项和未启动项。tests.ran=false 表示未跑联合测试。

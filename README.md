@@ -6,6 +6,12 @@
 
 本项目的原创代码和文档采用 [MIT 许可证](LICENSE)，包括 DSH 和独立 Codex 插件。随附的 Zod 依赖保留[原作者的许可和版权声明](vendor/LICENSE.zod)。
 
+## 本地开发版改进
+
+[四个版本与安装入口](docs/editions.md) · [2026 年 12 月 29 日改进记录](docs/2026-12-29-web-and-concurrency.md) · [Codex 终端操作](docs/editions/terminal.md) · [会话与双端统一记录](docs/2026-12-29-session-and-parity.md) · [八项问题复核](docs/2026-12-29-eight-issues.md)
+
+Windows、Linux 的 Codex CLI-Web 版均集成终端面板，Linux CLI-CLI 版去除了 Web 组件。DSH 和独立 Codex 各保存最近 128 个不同的工作槽会话 ID。新 Codex Docker 任务从停机封存起保留 6 小时，释放容器时保留索引与批次证据。运行 `sh codex/pirten panel sessions` 可在本机查看 Codex 索引。没有原容器时不能只凭 ID 恢复。
+
 ## 2.9.7 封存对话保留期
 
 [工作槽会话保留与紧急补发](docs/session-retention.md)说明了双端最近 128 条 ID 索引和独立 Codex 的 6 小时封存。以下是 DSH 的工作区归档规则。
@@ -26,7 +32,7 @@
 - `node plugin/emergency.mjs inspect 批次前缀 槽位`：短暂启动容器核对归属、单会话文件、会话 ID/工作目录/调用数、Git 基线与独占范围，再停回封存状态；不改工作树。
 - `node plugin/emergency.mjs run 批次前缀 槽位 [--prompt-file 文件] [--no-wait]`：在同会话内启动续跑并在前台等待结束（`--no-wait` 只启动，之后用 `status [runId] [--wait]` 收尾）；省略续问时按任务书、独占清单和封存问题生成默认续问。面板启动的修复由面板进程每 5 秒轮询收尾，不创建常驻后台子进程。
 - 安全约束：仅接受带 `pirten.workspace.v2` 归属标签、名称/镜像/挂载/安全参数一致且 `prepared.cid` 匹配的已停止容器；要求单会话文件、`session_meta` 与工作槽一致、会话调用数不低于封存记录；任何偏离独占清单的已提交或未提交改动都会被拒绝。续跑完成后记录调用数、峰值、退出码、新增提交、未提交文件、越界文件、会话保留与 HANDOFF 变化，随后自动 `docker stop` 恢复封存。凭据只在内存中由 `emergency-run.ps1` 解密并经进程环境注入容器，不写入磁盘或记录。
-- 并发：紧急修复与普通槽位共用 `limits.json` 当前账户上限（`developer` 为 2）。占用 = 活跃槽位 + 未结束紧急修复记录；达到上限返回 `EMERGENCY_BUSY`，第三个并发请求不会启动容器。记录保存在 `~/.dsh/state/pirten/emergency/<runId>.json`。
+- 并发：紧急修复与普通槽位共用 `limits.json` 当前账户上限。内置 `developer` 账号默认 2 路，核实额度并确认后可选择 4、8、16 或 32 路。占用包括活跃槽位和未结束紧急修复。达到当前上限时，新修复请求返回 `EMERGENCY_BUSY`，不会启动容器。记录保存在 `~/.dsh/state/pirten/emergency/<runId>.json`。
 
 ## 2.9.5 原会话保护
 
@@ -84,6 +90,18 @@
 
 独立 Codex 版的用法见 [双模式指南](codex/README.md)。两个版本共用同一份取源逻辑，独立发布目录各自包含 public_source.py。
 
+Linux 开发者可在同一用户下启动[本机测试账号面板](codex/README.md#本机测试账号面板)，导入 Pirten Free 或开发者计划 WebSocket 配置，供显式指定的 Codex Docker 任务使用。
+
+## 已合并项目的离线复测
+
+DSH 开发批次显示 `published=true` 后，可在原会话中单独调用 `pirten_result(verify="python-unittest")` 或 `pirten_result(verify="node-test")`。前者从仓库根目录的 `tests/` 按 unittest 规则发现 `test*.py`，后者递归运行该目录下的 `*.test.js`、`*.test.cjs` 和 `*.test.mjs`。只使用镜像和快照内已有的依赖。复测会执行项目代码，请在用户授权范围内使用。
+
+查看 `projectTests.revision` 确认完整提交号，按 `projectTests.ok` 判断复测结论。至少一项通过且无失败、跳过或待办才算通过。空套件、超时或无法核验时也不能判为通过。外层 `ok` 表示工具调用状态。工作区按批次保存最近一次复测结果。普通状态和结果查询只展示与当前批次和版本匹配的证据，包括测试类型、时间、文件清单摘要、退出码和计数或失败原因。开始新复测时先作废旧结果。复测不改写交接正文、Git 审计、调用计数或已发布基线。
+
+复测核对合并提交、父版本和解包文件清单，支持最多 10,000 个普通文件、总计 64 MiB。链接、子模块和导出时被改写的副本无法通过核验。DSH 在独立容器中取消源码副本的写权限，以 UID 65534 执行，设置 2 个 CPU、1 GiB 内存和 80 秒测试超时。项目复测、插件自身联合回归、Python 恢复复测和 Rust 联合测试均关闭容器外部网络，不挂载宿主目录。连接模型服务的工作槽仍沿用原有网络设置。
+
+[Codex 插件](codex/README.md#候选版本离线验收)可以在暂存前复测整批补丁，使用 `verify` 单独查看结果，或用 `--verify` 要求本次测试通过后才执行 `apply`。
+
 ## 并发决策
 
 开发与复核由 DSH 选择独立任务数量及工作池大小。预检返回 parallelCeiling。提交时可使用 `pirten_develop(usePlan=true, parallel=6)`，例如让 12 项互斥工作最多同时跑 6 项。复核支持 `pirten_review(topics, parallel=N)`。省略 parallel 时以任务数和可用上限为准，单批最多 32 项。下一批可以重新选择。实际同时运行数量还受账号和面板上限、其他批次占用及限流影响。
@@ -101,7 +119,7 @@
 | 最新基线、交接判断和中断恢复 | [baseline.mjs](plugin/baseline.mjs)、[continuity.mjs](plugin/continuity.mjs)、[handoff.mjs](plugin/handoff.mjs)、[recovery.mjs](plugin/recovery.mjs)、[draft.mjs](plugin/draft.mjs) |
 | Codex 隔离执行 | [core.mjs](plugin/core.mjs)、[isolation.mjs](plugin/isolation.mjs)、[prepare.py](plugin/prepare.py)、[isolated-run.ps1](plugin/isolated-run.ps1)、[slot.sh](plugin/slot.sh) |
 | 调用计数、预算和审计 | [check_calls.py](runtime/check_calls.py)、[budget.py](plugin/budget.py)、[second-pass.py](plugin/second-pass.py)、[probe.py](plugin/probe.py)、[session_metrics.py](plugin/session_metrics.py) |
-| Web 面板、账号和并发限制 | [dashboard.mjs](plugin/dashboard.mjs)、[dashboard.html](plugin/dashboard.html)、[view.js](plugin/view.js)、[accounts.mjs](plugin/accounts.mjs)、[limits.mjs](plugin/limits.mjs) |
+| Web 面板、账号和并发限制 | [dashboard.mjs](plugin/dashboard.mjs)、[dashboard.html](plugin/dashboard.html)、[view.js](plugin/view.js)、[codex-web.mjs](plugin/codex-web.mjs)、[codex-control.mjs](plugin/codex-control.mjs)、[accounts.mjs](plugin/accounts.mjs)、[limits.mjs](plugin/limits.mjs) |
 
 ### 哪些规则生效
 
@@ -122,6 +140,8 @@ npm run check
 
 第一步校验发布快照并离线还原随附的 zod 3.25.76，不覆盖内容不一致的本地文件；修改受管文件后用 `python -B tools/verify.py --write` 重算 `audit/main.tsv` 摘要再校验。`npm run check` 先对入口做 `node --check` 语法门禁再运行 `npm test`；`npm test` 由 package.json 明确列出测试，不请求模型。`smoke.mjs` 等单独脚本可能发起真实请求，请勿批量执行所有脚本。
 
+Linux 上可用 [Codex 开发镜像](codex/README.md#linux-开发与离线验证) 运行离线容器测试。在 `plugin` 目录执行 `PIRTEN_TEST_IMAGE_ID="$(docker image inspect --format '{{.Id}}' pirten-codex:1)" npm test`。仅这些测试使用指定的本地镜像 ID，禁止拉取镜像，保持断网。生产工作槽和验收容器继续使用原有固定镜像。资源限制还取决于 Docker 引擎和宿主内核的 cgroup 支持。
+
 ### 运行环境与已知边界
 
 - 需要 Node.js **>= 22.5**（`transport.mjs` 使用内置 `node:sqlite`；Node 22.x 会打印一次 `ExperimentalWarning`，不是故障）。`package.json` 的 `engines` 与 `install.ps1` 的版本检查会拦截更低版本；`native.mjs` 使用当前 Node 的 `process.execPath` 启动 coordinator/dashboard，不再依赖固定安装盘符。
@@ -130,7 +150,7 @@ npm run check
 - 封存会话紧急修复与普通槽位共享账户并发上限；它不会修改 `task*.final` 等封存记录，结果记录在 `state/pirten/emergency/`。原会话过短时自动补救仍禁止转为新会话。
 - 归档/合并前会在容器内扫描提交差异与未提交改动的高置信度敏感内容（私钥、平台 token、JWT、凭据赋值、Authorization 字面量、签名 URL）；只把规则码与 `patchSha256` 写入指标，不回显命中文本。命中时槽位 `gitAudit=review`、`flags` 含 `secret_found`、`error.code=CONTENT_REVIEW`，不会被自动归档或合并，保留容器待人工复核。
 - 错误与状态输出统一经 `safety.mjs` 的 `redact()` 脱敏：匹配前会做 NFKC、去除零宽字符并最多还原 4 层 JSON 字符串转义，同时保留原文偏移以准确替换；覆盖私钥块、平台 token、JWT、Authorization/Cookie、签名 URL、凭据赋值、邮箱/电话/身份证/IP，且不改变未命中文本。可选 `~/.dsh/state/pirten/redaction.json` 增加自定义 `terms`（≤64，最长 128 字）与 `patterns`（≤32，最长 256 字，忽略大小写）；坏 JSON、非法正则或超限条目会被忽略并计数，不阻塞调用。输出始终截断到 1600 字符。
-- `public_source.py` 的 DSH 与 Codex 副本由 `python -B tools/sync_budget.py` 一致性检查（`--write` 可从 DSH 副本同步）。
+- `public_source.py` 和 `project-check.py` 的 DSH 与 Codex 副本由 `python -B tools/sync_budget.py` 一致性检查（`--write` 可从 DSH 副本同步）。
 
 部署时在上述 plugin 目录运行 `./install.ps1`，会备份并更新当前用户的 DSH 配置。需要已有 DSH 桌面环境、隔离仓库和镜像。安装器不初始化账号或镜像，镜像摘要见 `plugin/isolation.mjs`。项目不包含用户凭据、业务工作树、DSH 与 Codex CLI 本体、Docker 镜像。
 

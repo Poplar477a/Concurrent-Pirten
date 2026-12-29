@@ -17,7 +17,7 @@ stream_max_retries = 0
 
 [shell_environment_policy]
 inherit = "all"
-exclude = ["PIRTEN_API_KEY"]
+exclude = ["PIRTEN_API_KEY", "PIRTEN_ACTOR"]
 [agents]
 max_threads = 1
 max_depth = 1

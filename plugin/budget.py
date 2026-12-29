@@ -99,8 +99,68 @@ class Meter:
                     usageHealthy=bool(self.calls and stage!='invalid'),earlyWarning=self.early,
                     callsToStop=max(0,86-self.calls),inputToStop=max(0,225000-self.peak))
 
+def counter_meter(home):
+    # This cache serves the explicit display command only. Hooks, watchdogs and
+    # final acceptance always parse their own ledger and never trust this file.
+    meter=Meter(home)
+    cache=home/'.pirten-counter.json'
+    lock=home/'.pirten-counter.lock'
+    try:
+        paths=list(meter.base.rglob('*.jsonl'))
+        if len(paths)!=1:return meter
+        path=paths[0]
+        st=path.stat()
+        if path.resolve()!=path:return meter
+        if lock.exists() and time.time()-lock.stat().st_mtime>30:lock.unlink()
+        fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+    except (OSError,ValueError):return meter
+    try:
+        try:
+            flags=os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)
+            with os.fdopen(os.open(cache,flags),'rb') as source:
+                info=os.fstat(source.fileno())
+                if not __import__('stat').S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>262144:raise ValueError()
+                saved=json.load(source)
+            values=saved['values']
+            nums=('calls','peak','last','tools','results','unmatched','offset')
+            valid=(saved['version']==1 and saved['ledger']==str(path) and saved['identity']==[st.st_dev,st.st_ino]
+                   and type(saved['size']) is int and 0<=saved['size']<=st.st_size
+                   and all(type(values[k]) is int and 0<=values[k]<=2**53-1 for k in nums)
+                   and values['offset']<=saved['size'] and values['calls']<=values['offset']
+                   and type(values['early']) is bool and type(values['partial']) is bool
+                   and isinstance(values['samples'],list) and len(values['samples'])<=6
+                   and all(type(n) is int and n>=0 for n in values['samples'])
+                   and isinstance(values['pending'],dict) and len(values['pending'])<=10000
+                   and all(isinstance(k,str) and 0<len(k)<=1024 and v in
+                           ('function_call','custom_tool_call','local_shell_call') for k,v in values['pending'].items()))
+            if st.st_size==saved['size']:
+                valid=valid and saved['modified']==st.st_mtime_ns and saved['changed']==st.st_ctime_ns
+            if valid:
+                for k in (*nums,'early','partial','samples','pending'):setattr(meter,k,values[k])
+                meter.path=path
+        except (OSError,ValueError,KeyError,TypeError,AttributeError):pass
+        try:
+            meter.read()
+            after=path.stat()
+            if [after.st_dev,after.st_ino]!=[st.st_dev,st.st_ino] or meter.offset>after.st_size:return Meter(home)
+            fields=('calls','peak','last','tools','results','unmatched','offset','early','partial','samples','pending')
+            saved=dict(version=1,ledger=str(path),identity=[after.st_dev,after.st_ino],size=after.st_size,
+                       modified=after.st_mtime_ns,changed=after.st_ctime_ns,values={k:getattr(meter,k) for k in fields})
+            temp=cache.with_suffix('.'+str(os.getpid())+'.tmp')
+            try:
+                with os.fdopen(os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'w') as out:
+                    json.dump(saved,out)
+                if not cache.is_symlink():temp.replace(cache)
+            finally:temp.unlink(missing_ok=True)
+        except (OSError,ValueError,KeyError,TypeError,AttributeError):return Meter(home)
+        return meter
+    finally:
+        os.close(fd)
+        try:lock.unlink()
+        except FileNotFoundError:pass
+
 def report(home):
-    m=Meter(home)
+    m=counter_meter(home)
     stage=m.poll()
     if stage=='invalid' or not m.calls:
         print('API_CALLS=UNKNOWN STATUS=TELEMETRY_UNAVAILABLE')

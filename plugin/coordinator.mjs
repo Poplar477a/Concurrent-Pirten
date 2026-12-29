@@ -5,7 +5,7 @@ import {rustAcceptance} from './rust-acceptance.mjs'
 import {publicationChain,compareChain,touches,stale,replan} from './baseline.mjs'
 import {requireTransport,transportState} from './transport.mjs'
 import {seriesPolicy,requireSettled,continuedRequest,makeBatch,progressView,batchEvidence} from './continuity.mjs'
-import {offlineEvidence} from './verification.mjs'
+import {offlineEvidence,projectEvidence} from './verification.mjs'
 import {assessmentPlan,needsAssessment,completionCounts,reviewRows,handoffPage} from './handoff.mjs'
 import {dispatchWidth,groupLayout,reviews,preflight,evidence,diagnosis,overview,snapshotView} from './mediation.mjs'
 import fs from 'node:fs'
@@ -15,7 +15,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {wave,compile,digest,start,status,bindAccount,registered} from './core.mjs'
 import {savePlan,loadPlan,inspect,docker,vault,input} from './isolation.mjs'
-import {collectAudited,runAcceptance,verifyPythonCandidate} from './acceptance.mjs'
+import {collectAudited,runAcceptance,verifyPythonCandidate,verifyProject} from './acceptance.mjs'
 import {sourceOptions,publicSources} from './intent.mjs'
 import {launchSource,readSync,showSync} from './source-job.mjs'
 import {fault,fail,redact} from './safety.mjs'
@@ -273,6 +273,7 @@ export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone
    if(owner.maa)save(marker,{workspace})
    return launch(dir,file,owner,turn,intent.setup,intent.urls)
  }
+ if(sync&&ctx.args?.verify!==undefined&&sync.state!=='ready')fail('NOT_PUBLISHED','来源尚未就绪，无法核验合并快照')
  if(sync&&['pending','unknown'].includes(sync.state))return showSync(sync)
  const requested=publicSources(ctx.request)
  if(['workspace','review','develop','plan'].includes(action)&&requested.length&&
@@ -286,14 +287,15 @@ export async function routeSource(ctx,dir,file,r,launch=launchSource,inspectZone
  if(ctx.maintenance&&!fs.existsSync(child))fail('TARGET_NOT_FOUND','指定对话尚无隔离任务')
  const zoneRecord=fs.existsSync(child)?readZone(child,{workspace,session:sid,project:'zone-'+sid.slice(0,28)},{legacyHeadless:true}):{workspace,session:sid,project:'zone-'+sid.slice(0,28),head:sync.head,blank:false,maa:!sync.urls,urls:sync.urls}
  if(zoneRecord.head!==sync.head||zoneRecord.workspace!==workspace||zoneRecord.session!==sid)fail('SOURCE_OWNER','隔离基线不匹配')
- if(sync.urls&&!ctx.maintenance&&saved?.head===sync.head){
+ if(sync.urls&&!ctx.maintenance&&ctx.args?.verify===undefined&&saved?.head===sync.head){
    // Only advance an untouched public snapshot. Never replace an audited development tip.
    const tip=fs.existsSync(base)?read(base):null
    if(!tip||tip.urls&&tip.source==='/workspace/src-'+tip.head.slice(0,32))save(base,saved)
  }
  if(sync.build?.kit)zoneRecord.kit=sync.build.kit
- if(!ctx.maintenance)save(child,zoneRecord)
+ if(!ctx.maintenance&&ctx.args?.verify===undefined)save(child,zoneRecord)
  if(['status','result'].includes(action)&&!zoneRecord.id){
+   if(ctx.args?.verify!==undefined)fail('NOT_PUBLISHED','源码快照尚无已发布的开发批次')
    if(zoneRecord.recycled)return {...view,status:'recycled'}
    const proof=await inspectZone('inspect',zoneRecord)
    if(proof.head!==zoneRecord.head)fail('BASE_CHANGED','已准备的源码副本基线发生变化')
@@ -542,6 +544,11 @@ async function handle(ctx,dir,file){
  let args=ctx.args||{}
  if(!request.trim()&&(['check','review','develop','sync','propose'].includes(action)||action==='recover'&&args.mode==='resume'||action==='recycle'&&args.confirm))
    fail('NO_AUTHORITY','自动通知不带用户授权')
+ if(args.verify!==undefined){
+   if(!request.trim()||ctx.maintenance)fail('NO_AUTHORITY','仅当前用户会话可以发起项目复测')
+   if(action!=='result'||Object.keys(args).length!==1||!['node-test','python-unittest'].includes(args.verify))
+     fail('INVALID_RUNNER','请单独提供 verify 并选择支持的离线测试类型')
+ }
  if(action==='develop'&&[args.stage,args.nextBatch,args.resumeUnstarted].filter(Boolean).length>1)fail('MIXED_PLAN','接续方式冲突')
  let r=ctx[newRecord]?.record??(fs.existsSync(file)?readZone(file,{workspace,session,project:'zone-'+session.slice(0,28)},{legacyHeadless:true}):null)
  if(r&&(r.workspace!==workspace||r.session!==session||r.project!=='zone-'+session.slice(0,28)))fail('BINDING_MISMATCH','工作区归属不一致')
@@ -565,6 +572,18 @@ async function handle(ctx,dir,file){
    const child=readZone(sub,{workspace,session:sid,project:'zone-'+sid.slice(0,28)})
    if(child.previousJob!==parent||baseline&&child.head!==baseline)fail('BINDING_MISMATCH','后续工作无法确认归属')
    return handle({...ctx,session:sid},dir,sub)
+ }
+ // An explicit retest observes an existing publication. Never publish or assess as a side effect.
+ if(action==='result'&&args.verify!==undefined){
+   if(!r?.published||!registered(r.id))fail('NOT_PUBLISHED','请先完成交接判定，确认本批已合并')
+   const view=snapshotView(r)
+   const receipt=join(dir,'project-tests-'+r.id+'.json')
+   const identity={version:1,id:r.id,base:r.head}
+   // Invalidate any prior pass before starting a new check, including interrupted checks.
+   save(receipt,identity)
+   const projectTests=await verifyProject(r,args.verify)
+   save(receipt,{...identity,result:projectTests})
+   return {...view,projectTests,published:true,dispatched:false}
  }
  if(action==='recover')return recoveryFlow(ctx,r,dir,file,args.mode??'inspect')
  if(action==='status'||action==='result'||action==='diagnose'){
@@ -616,6 +635,8 @@ async function handle(ctx,dir,file){
      if(s.progress)s.progress.guidance=s.next
    }
    if(r.repairTests)s.verification=r.repairTests
+   const projectTests=projectEvidence(dir,r)
+   if(projectTests)s.projectTests=projectTests
    if(action==='result'&&r.id&&s.jobs){
     Object.assign(s,handoffPage(s.jobs,args.items,s.status),{assessed,skipped})
     if(!s.handoffs.length)s.guidance=s.assessment.guidance

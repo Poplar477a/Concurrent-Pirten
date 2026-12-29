@@ -34,6 +34,9 @@ def failure(tail):
         elif b"too many requests" in text or b"rate_limit_exceeded" in text:return "RATE_LIMIT"
         elif text.startswith(b"error:") and not reason:
             if b"decoding response body" in text:reason="STREAM_DECODE"
+            elif b"dns error" in text or b"failed to lookup address" in text or b"name or service not known" in text:reason="NETWORK_DNS"
+            elif b"certificate" in text or b"tls" in text:reason="NETWORK_TLS"
+            elif b"connection refused" in text or b"network is unreachable" in text:reason="NETWORK_CONNECT"
             elif b"error sending request" in text:reason="STREAM_SEND"
             elif b"stream disconnected before completion" in text:reason="STREAM_DISCONNECTED"
     return reason
@@ -79,11 +82,15 @@ def process(root,resume=None):
     note=work/handoff
     if not resume:
         git("init","-q","-b","main")
+        git("config","--local","user.name","Pirten")
+        git("config","--local","user.email","local@example.invalid")
         git("add","-f","--all")
         git("-c","user.name=Pirten","-c","user.email=local@example.invalid","commit","-qm","baseline")
         base=git("rev-parse","HEAD").decode().strip()
         note.write_text(task["prompt"],encoding="utf8")
     else:
+        git("config","--local","user.name","Pirten")
+        git("config","--local","user.email","local@example.invalid")
         base=resume['base']
         check(slot==resume['slot'] and not task['smoke'] and work.resolve()==work and home.resolve()==home
               and session_identity(home,work)==resume['sessionId'],'SESSION_MISMATCH')

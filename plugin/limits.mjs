@@ -3,6 +3,7 @@ import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {randomUUID} from 'node:crypto'
 
+export const developerLimit=32
 export const levels=[1,2,4,8,16,32]
 const root=join(homedir(),'.dsh/state/pirten')
 export const validId=id=>/^(?:original|developer|p[0-9a-f]{32})$/.test(id)
@@ -51,12 +52,12 @@ export function activeEmergencyCount(dir,now=Date.now()){
  }
  return count
 }
-export function switchAccount({id,rev},dir=root){
+export function switchAccount({id,rev},dir=root,canSwitch=()=>true){
  return locked(dir,()=>{
   const doc=profiles(dir)
   if(doc.rev!==rev||!doc.accounts.some(a=>a.id===id)||seats(dir).length||fs.existsSync(join(dir,'active')))return null
   if(fs.readdirSync(dir).some(name=>/^[a-f0-9]{64}$/.test(name)&&fs.existsSync(join(dir,name,'plan.json'))&&!fs.existsSync(join(dir,name,'outcome.json'))))return null
-  if(activeEmergencyCount(dir)>0)return null
+  if(activeEmergencyCount(dir)>0||!canSwitch(doc.account))return null
   doc.account=id
   return save(doc,dir)
  })
@@ -76,13 +77,13 @@ export function locked(dir,fn){
  try{fd=fs.openSync(path,'wx')}catch(e){if(e.code==='EEXIST')return null;throw e}
  try{return fn()}finally{fs.closeSync(fd);fs.unlinkSync(path)}
 }
-export function updateLimit({limit,rev,confirmQuota},dir=root){
+export function updateLimit({limit,rev,confirmQuota,account},dir=root){
  return locked(dir,()=>{
    const old=policy(dir)
-   if(!levels.includes(limit)||rev!==old.rev||limit>old.confirmed&&confirmQuota!==limit)return null
+   if((account!==undefined&&account!==old.account)||!levels.includes(limit)||rev!==old.rev||limit>old.confirmed&&confirmQuota!==limit)return null
    const doc=profiles(dir)
    const a=doc.accounts.find(item=>item.id===old.account)
-   if(a.id==='developer'&&limit>2)return null
+   if(a.id==='developer'&&limit>developerLimit)return null
    if(activeEmergencyCount(dir)>limit)return null
    a.limit=limit
    a.confirmed=Math.max(a.confirmed,limit)

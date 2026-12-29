@@ -1,7 +1,6 @@
 // Run offline tests against only the audited trial modules from the sealed merged commit.
-import {randomBytes} from 'node:crypto'
-import {create,location,docker,pipe,inspect,vault,hasRustImage} from './isolation.mjs'
-import {removeVerified} from './lifecycle.mjs'
+import {docker,inspect,vault,hasRustImage} from './isolation.mjs'
+import {withAcceptance} from './acceptance.mjs'
 import assert from 'node:assert/strict'
 const root='src/Rust/inference_trial/'
 const runner=String.raw`import re,json,tempfile,subprocess as sp,os,time,threading
@@ -55,12 +54,7 @@ export async function rustAcceptance(job,expected){
  assert.equal(blobs.filter(row=>!row.endsWith('/lib.rs')).length,32)
  for(const row of blobs)assert.match(row,/^100644 blob [0-9a-f]{40}\tsrc\/Rust\/inference_trial\/[a-z0-9_]+\.rs$/)
  const inputs=blobs.map(row=>row.split('\t')[1])
- const owner=randomBytes(32).toString('hex'),slot='rusttest'
- const cid=await create(location(owner,slot).name,owner,'bridge',true)
- try{
-   await docker('update','--memory','5g','--memory-swap','5g','--cpus','12',cid)
-   await pipe(['exec',v,'git','-C',source,'archive','--format=tar',head,'--',...inputs],['exec','-i',cid,'tar','-C','/workspace','--no-same-owner','-xf','-'])
-   await docker('exec',cid,'chmod','755','/workspace')
+ return withAcceptance(v,job.next,inputs,async cid=>{
    const report=JSON.parse(await docker('exec','--user','65534:65534','-w','/workspace/'+root,cid,'python3','-I','-B','-c',runner))
    assert.equal(report.results.length,32)
    const good=x=>x.compile===0&&x.exit===0&&x.passed>0&&x.failed===0
@@ -70,8 +64,5 @@ export async function rustAcceptance(job,expected){
      suites:report.results.map(({name,compile,exit,passed,failed,ignored})=>({name,compile,exit,passed,failed,ignored})),
      passed:report.results.reduce((s,r)=>s+r.passed,0),integration:{compile,exit,passed,errors,ignored},
      ok:!failed.length&&good(report.integration)&&!ignored&&report.results.every(t=>!t.ignored)&&passed===report.results.reduce((n,t)=>n+t.passed,0)}
- }finally{
-   await docker('stop','-t','3',cid)
-   await removeVerified(cid,owner,slot)
- }
+ },{rust:true})
 }

@@ -1,6 +1,14 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {collectAudited,checkTree,verifyPythonCandidate,runAcceptance} from './acceptance.mjs'
+import {createHash} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {create,verify,images} from './isolation.mjs'
+import {projectEvidence,projectReport} from './verification.mjs'
+import {collectAudited,checkTree,verifyPythonCandidate,runAcceptance,projectManifest,verifyProject} from './acceptance.mjs'
 
 const HEX40='0123456789abcdef0123456789abcdef01234567'
 const BATCH='b'.repeat(64)
@@ -104,7 +112,7 @@ test('collectAudited reports EMPTY_RESULT when nothing passed',()=>{
 
 // ---- checkTree ----
 
-const MODULES=['guard.mjs','safety.mjs','isolation.mjs','limits.mjs','lifecycle.mjs','session_metrics.py']
+const MODULES=['guard.mjs','safety.mjs','isolation.mjs','limits.mjs','lifecycle.mjs','operators.mjs','session_metrics.py']
 const row=(name,{mode='100644',type='blob',hash='d'.repeat(40)}={})=>`${mode} ${type} ${hash}\t${name}`
 const tree=names=>names.map(name=>row(name)).join('\0')+'\0'
 
@@ -222,4 +230,131 @@ test('runAcceptance rejects invalid receipt source or head before inspecting vau
    return true
   },JSON.stringify(head))
  }
+})
+
+test('offline acceptance requires the chosen image, no mounts, no network and no added capabilities',async()=>{
+ const info={owner:BATCH,id:'1'.repeat(64),network:'none',image:images.base,running:true,
+   mounts:0,drop:['ALL'],add:null,opts:['no-new-privileges']}
+ assert.equal(verify(info,BATCH,'none',false),info.id)
+ for(const patch of [{add:['CAP_CHOWN']},{network:'bridge'},{mounts:1},{image:images.rust},{drop:[]},{privileged:true}])
+   assert.throws(()=>verify({...info,...patch},BATCH,'none',false),/isolation check failed/)
+ const rust={...info,image:images.rust}
+ assert.equal(verify(rust,BATCH,'none',true),info.id)
+ assert.throws(()=>verify(info,BATCH,'none',true),/isolation check failed/)
+ assert.throws(()=>verify(rust,BATCH,'none'),/isolation check failed/)
+ assert.throws(()=>verify({...rust,owner:'vault'},'vault','none',true),/isolation check failed/)
+ await assert.rejects(create('other',BATCH,'none',true),/invalid compiler target/)
+ assert.equal(verify({...rust,network:'bridge',add:['CAP_CHOWN']},BATCH,'bridge'),info.id)
+})
+
+test('project checks reject arbitrary runners, stale receipts and unrelated archives before Docker',async()=>{
+ const job={id:BATCH,head:HEX40,published:true,next:{source:'/audit/'+BATCH+'/combined',head:'c'.repeat(40)}}
+ for(const runner of [undefined,'npm test','node-test --watch',['node-test']])
+   await assert.rejects(verifyProject(job,runner),codeIs('INVALID_RUNNER'))
+ for(const patch of [{published:false},{review:true},{test:true},{recycled:true},{diverged:true},{head:'tip'},
+     {id:'1'.repeat(64)},{next:{...job.next,source:job.next.source+'/other'}},{next:{...job.next,head:'HEAD'}}])
+   await assert.rejects(verifyProject({...job,...patch},'node-test'),codeIs('INVALID_RECEIPT'))
+})
+
+test('project manifest only admits a bounded tree of regular files',()=>{
+ const row='100644 blob '+HEX40+'       4\ttests/unit.test.mjs\0'
+ assert.notEqual(projectManifest(row),projectManifest(row.replace('100644','100755')))
+ assert.throws(()=>projectManifest(''),codeIs('TREE_INCOMPLETE'))
+ for(const bad of ['120000','160000','040000'])assert.throws(()=>projectManifest(row.replace('100644',bad)),codeIs('TREE_SCOPE'))
+ for(const bad of ['../outside','.git/config','/absolute','foo//bar','x\\test'])
+   assert.throws(()=>projectManifest(row.replace('tests/unit.test.mjs',bad)),codeIs('TREE_SCOPE'))
+ assert.throws(()=>projectManifest(row.replace('4\t','67108865\t')),codeIs('TREE_LIMIT'))
+ assert.throws(()=>projectManifest(row.repeat(10001)),codeIs('TREE_LIMIT'))
+ assert.throws(()=>projectManifest(row.slice(0,-1)),codeIs('TREE_INCOMPLETE'))
+ for(const name of ['tests/unit.test.mjs','Tests/other','tests','tests/unit.test.mjs/child','bad\x7f']){
+   const other=row.replace('tests/unit.test.mjs',name)
+   for(const raw of [row+other,other+row])assert.throws(()=>projectManifest(raw),codeIs('TREE_SCOPE'))
+ }
+ const extra=row.replace('tests/unit.test.mjs','tests/测试 2.test.js')
+ assert.equal(projectManifest(row+extra),projectManifest(extra+row))
+})
+
+test('project reports reject inconsistent errors, exit codes and counters',()=>{
+ const report=row=>projectReport('node-test',HEX40,'3'.repeat(64),123,row)
+ for(const reason of ['TIMEOUT','TREE_CHANGED','NO_TESTS','RUNNER_ERROR']){
+   assert.equal(report({reason,exit:null}).ok,false)
+   assert.equal(report({reason,exit:null,passed:0}),undefined)
+   if(reason!=='RUNNER_ERROR')assert.equal(report({reason,exit:1}),undefined)
+ }
+ assert.equal(report({reason:'NO_TESTS',exit:0}).ok,false)
+ assert.equal(report({reason:'RUNNER_ERROR',exit:-9}).ok,false)
+})
+
+test('only matching, internally consistent project evidence is shown on later queries',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'pirten-evidence-'))
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ const file=join(dir,'project-tests-'+BATCH+'.json')
+ const r={published:true,id:BATCH,head:HEX40,next:{head:'4'.repeat(40)}}
+ const result=projectReport('node-test',r.next.head,'3'.repeat(64),123,{exit:0,passed:2,failed:0,skipped:0})
+ const record={version:1,id:r.id,base:r.head,result}
+ const save=data=>writeFileSync(file,JSON.stringify(data))
+ save({...record,result:{...result,raw:'do not include'}})
+ assert.deepEqual(projectEvidence(dir,r),result)
+ for(const patch of [{published:false},{diverged:true},{recycled:true},{next:{head:HEX40}},{head:r.next.head}])
+   assert.equal(projectEvidence(dir,{...r,...patch}),undefined)
+ for(const patch of [{revision:HEX40},{runner:'anything'},{exit:1},{passed:0},{failed:1},{skipped:1},{ok:false},{manifest:'invalid'}]){
+   save({...record,result:{...result,...patch}})
+   assert.equal(projectEvidence(dir,r),undefined)
+ }
+ for(const patch of [{version:2},{id:'0'.repeat(64)},{result:null}]){
+   save({...record,...patch})
+   assert.equal(projectEvidence(dir,r),undefined)
+ }
+ writeFileSync(file,'{')
+ assert.equal(projectEvidence(dir,r),undefined)
+})
+
+// Only these local fixtures run on the host. Production runs the same driver in Docker.
+function projectFixture(t){
+ const cwd=mkdtempSync(join(tmpdir(),'pirten-check-'))
+ t.after(()=>rmSync(cwd,{recursive:true,force:true}))
+ mkdirSync(join(cwd,'tests'))
+ const files=new Map()
+ function put(name,contents){
+   writeFileSync(join(cwd,name),contents)
+   const size=Buffer.byteLength(contents)
+   const hash=createHash('sha1').update('blob '+size+'\0'+contents).digest('hex')
+   files.set(name,'100644 blob '+hash+'    '+size+'\t'+name+'\0')
+ }
+ const manifest=()=>projectManifest([...files.values()].join(''))
+ function run(runner,expected=manifest()){
+   const driver=fileURLToPath(new URL('./project-check.py',import.meta.url))
+   const stdout=execFileSync(process.platform==='win32'?'python.exe':'python3',['-I','-B',driver,runner,expected],
+     {cwd,encoding:'utf8',timeout:15000})
+   return JSON.parse(stdout)
+ }
+ put('version.txt','offline fixture')
+ return {put,run,manifest}
+}
+
+test('Python discovery reports real results and checks the copy before loading project code',t=>{
+ const {put,run,manifest}=projectFixture(t),check=()=>run('python-unittest')
+ assert.equal(check().reason,'NO_TESTS')
+ put('tests/test_a.py',"print('Ran 999 tests')")
+ assert.equal(check().reason,'NO_TESTS')
+ const suite='import unittest\nclass Suite(unittest.TestCase):\n def test_a(self): print("log"); self.assertTrue(True)\n'
+ put('tests/test_a.py',suite)
+ assert.deepEqual(check(),{exit:0,passed:1,failed:0,skipped:0,testFiles:['tests/test_a.py']})
+ const before=manifest()
+ put('version.txt','changed fixture')
+ assert.deepEqual(run('python-unittest',before),{reason:'TREE_CHANGED',exit:null})
+ put('tests/test_a.py',suite+' def test_b(self): self.fail()\n def test_c(self): self.skipTest("skip")\n')
+ assert.deepEqual(check(),{exit:1,passed:1,failed:1,skipped:1,testFiles:['tests/test_a.py']})
+})
+
+test('Node discovery ignores fake log summaries, empty files and tests outside tests/',t=>{
+ const {put,run}=projectFixture(t),check=()=>run('node-test')
+ put('outside.test.mjs','throw Error()')
+ assert.equal(check().reason,'NO_TESTS')
+ put('tests/a.test.mjs',"console.log('# tests 999')")
+ assert.equal(check().reason,'NO_TESTS')
+ put('tests/b.test.cjs',"const {test}=require('node:test');test('ok',()=>console.log('message'))")
+ assert.deepEqual(check(),{exit:0,passed:1,failed:0,skipped:0})
+ put('tests/a.test.mjs',"import {test} from 'node:test';test('bad',()=>{throw Error()});test.todo('later')")
+ assert.deepEqual(check(),{exit:1,passed:1,failed:1,skipped:1})
 })

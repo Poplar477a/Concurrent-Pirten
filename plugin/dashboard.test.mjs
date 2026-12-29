@@ -1,19 +1,22 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import {createHash} from 'node:crypto'
 import {once} from 'node:events'
-import {mkdtempSync,rmSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs'
+import {mkdtempSync,rmSync,mkdirSync,writeFileSync,readFileSync,symlinkSync,existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createDashboard} from './dashboard.mjs'
+import {createCodexWeb} from './codex-web.mjs'
 import {writeSidecar} from './sidecar.mjs'
 
 async function start(options={}){
  const state=mkdtempSync(join(tmpdir(),'pirten-dashboard-'))
  mkdirSync(join(state,'native'),{recursive:true})
- writeFileSync(join(state,'limits.json'),JSON.stringify({account:'original',rev:1,limit:2,confirmed:2,
+ if(!options.codexAccounts)writeFileSync(join(state,'limits.json'),JSON.stringify({account:'original',rev:1,limit:2,confirmed:2,
   accounts:[{id:'original',name:'原账户',provider:'free',limit:2,confirmed:2},{id:'developer',name:'开发者计划',provider:'ws',limit:2,confirmed:2}]}))
- const server=createDashboard({state,port:0,...options})
+ const create=options.codexAccounts?createCodexWeb:createDashboard
+ const server=create({state,port:0,...options})
  if(!server.listening)await once(server,'listening')
  const port=server.address().port
  const close=async()=>{
@@ -40,6 +43,32 @@ function request(port,{method='GET',path='/',headers={},body}={}){
 }
 const guarded=(port,extra={})=>({origin:`http://127.0.0.1:${port}`,'x-pirten-view':'1','content-type':'application/json',...extra})
 
+test('Codex test panel isolates DSH routes and returns only safe import codes',{skip:process.platform!=='linux'},async()=>{
+ const app=await start({codexAccounts:true})
+ try{
+  const headers=guarded(app.port)
+  const post=(path,input)=>request(app.port,{method:'POST',path,headers,body:JSON.stringify(input)})
+  const read=async()=>JSON.parse((await request(app.port,{path:'/batches',headers})).body)
+  const initial=await read()
+  assert.equal(initial.codexAccounts,true)
+  assert.deepEqual(initial.accounts.map(a=>a.id),['original'])
+  assert.equal(initial.rev,0)
+  assert.equal((await post('/emergency',{action:'list'})).status,403)
+  assert.deepEqual(JSON.parse((await request(app.port,{path:'/recent',headers})).body).recent,[])
+  assert.deepEqual(JSON.parse((await request(app.port,{path:'/workspaces',headers})).body).projects,[])
+  assert.equal((await request(app.port,{path:'/emergency-view',headers})).status,404)
+  assert.equal((await post('/limit',{account:'original',limit:8,confirmQuota:8,rev:0})).status,409)
+  assert.equal((await post('/operator-pause',{account:'original',paused:true,rev:0})).status,409)
+  const script='BASE_URL="https://unsupported.invalid"\nAPI_KEY="fake_marker_123456"\n"x-openai-actor-authorization" = "dummy"'
+  for(const [input,code] of [[{script},'UNSUPPORTED_ENDPOINT'],[{script:'bad'},'INVALID_SCRIPT'],[{script,name:'a!'},'INVALID_FIELDS']]){
+   const reply=await post('/account-import',{rev:0,name:'test',limit:1,...input})
+   assert.equal(reply.status,400)
+   assert.deepEqual(JSON.parse(reply.body),{ok:false,code})
+  }
+  assert.deepEqual(await read(),initial)
+ }finally{await app.close()}
+})
+
 test('dashboard serves static assets with strict headers and protects JSON routes',async()=>{
  const app=await start()
  try{
@@ -58,6 +87,7 @@ test('dashboard serves static assets with strict headers and protects JSON route
   assert.equal(batches.status,200)
   const body=JSON.parse(batches.body)
   assert.equal(body.version,'2.9.7')
+  assert.equal(body.developerLimit,32)
   assert.equal(body.policy??body.account,'original')
   assert.equal((await request(app.port,{path:'/not-found',headers:{'x-pirten-view':'1'}})).status,404)
  }finally{await app.close()}
@@ -143,7 +173,7 @@ for(const external of [false,true])test('repair usage refreshes warm dashboard a
  assert((await get('/emergency')).items[0].issues.includes('below_18'))
  const run={runId,batch,slot,phase:'done',createdAt:Date.now(),finishedAt:Date.now(),exit:0,
    callsBefore:6,callsAfter:38,peakBefore:22000,peakAfter:42000,commitBefore:head,commitAfter:'c'.repeat(40),
-   commitsAdded:1,outsideFiles:[],sessionPreserved:true,handoffUpdated:true}
+   commitsAdded:1,outsideFiles:[],sessionPreserved:true,sessionRecorded:true,handoffUpdated:true}
  mkdirSync(join(state,'emergency'))
  writeFileSync(join(state,'emergency',runId+'.json'),JSON.stringify(run))
  // A terminal record alone must never promote unverified usage.
@@ -158,6 +188,8 @@ for(const external of [false,true])test('repair usage refreshes warm dashboard a
  assert.equal(fixed.gitAudit,'review')
  assert.deepEqual(fixed.flags,['audit_review'])
  assert.equal(fixed.repair.verified,true)
+ assert.equal(fixed.sessionRecorded,true)
+ assert.equal(fixed.expiresAt,run.finishedAt+21600000)
  const inv=await get('/emergency-view')
  assert.equal(inv.items[0].calls,38)
  assert(!inv.items[0].issues.includes('below_18'))
@@ -363,4 +395,186 @@ test('stream cap rejects excess SSE clients with 503 STREAM_LIMIT and frees slot
   for(const stream of streams){stream.req?.destroy();stream.res?.destroy?.()}
   await app.close()
  }
+})
+
+const linux={skip:process.platform!=='linux'}
+async function codexPanel(t){
+ const app=await start({codexAccounts:true})
+ t.after(app.close)
+ const {port,state}=app,headers=guarded(port)
+ const post=(path,body)=>request(port,{method:'POST',path,headers,body:JSON.stringify(body)})
+ const get=path=>request(port,{path,headers})
+ const read=async path=>{const r=await get(path);assert.equal(r.status,200,path);return JSON.parse(r.body)}
+ const account='p'+'1'.repeat(32),other='p'+'2'.repeat(32)
+ const accounts=[account,other].map((id,i)=>({id,name:'test'+i,provider:'ws',limit:8,confirmed:8}))
+ const write=(path,data)=>writeFileSync(path,JSON.stringify(data))
+ write(join(state,'limits.json'),{account,accounts,rev:1})
+ const workspace=join(state,'f'.repeat(64)),id='run-'+'a'.repeat(32),dir=join(workspace,id)
+ mkdirSync(dir,{recursive:true})
+ write(join(workspace,'latest.json'),id)
+ const report={batch:id,mode:'docker',parallel:8,smoke:false,webAccount:account,base:'e'.repeat(40),webPid:process.pid,
+   model:'gpt-6.3-astra',effort:'ultra',requestedParallel:16,accountLimit:8,repoLimit:12,remaining:2,peakRunning:8,
+   tasks:Array.from({length:10},(_,i)=>({state:i<8?'running':'queued',task:'private-task-'+i,acceptance:'验证修改',files:['file'+i],
+     ...(i<8?{calls:i+1,peak:3600,budget:{calls:i+1,peak:3600,usageHealthy:true,stage:'normal',pendingTools:1,unmatchedTools:0}}:{})}))}
+ const save=()=>write(join(dir,'status.json'),report)
+ save()
+ return {...app,read,post,get,account,other,id,workspace,dir,report,save,write}
+}
+
+test('Codex Web reflects eight running slots, queue and independent CLI guards in JSON, health and SSE',linux,async t=>{
+ const {port,read,post,state,account,other,report,save,write,id}=await codexPanel(t)
+ write(join(state,'rate-limit.json'),{at:1234})
+ write(join(state,'transport.json'),{paused:true,events:[{slot:'private-task'}],threshold:3,windowSeconds:60})
+ const info=await read('/batches'),health=await read('/health')
+ assert.deepEqual([info.limit,info.occupied,info.running,info.queued,info.batches.length],[8,8,8,2,1])
+ assert.equal(info.batches[0].remaining,2)
+ assert.equal(info.batches[0].repoLimit,12)
+ assert.equal(info.batches[0].peakRunning,8)
+ assert.equal(info.batches[0].requestedParallel,16)
+ assert.deepEqual(health.counts,{batches:1,active:1})
+ assert.equal(health.occupied,8)
+ assert.equal(health.transport.paused,true)
+ assert.equal(health.quotaPaused,true)
+ assert(!JSON.stringify(health).includes(id))
+ const r=await read('/batch/'+id)
+ assert.equal(r.rows[7].calls,8)
+ assert.equal(r.rows[7].usageHealthy,true)
+ assert.equal(r.rows[8].calls,null)
+ assert.equal((await post('/account-switch',{id:other,rev:1})).status,409)
+ assert.equal((await post('/limit',{account:other,rev:1,limit:2})).status,409)
+ assert.equal((await post('/limit',{account,rev:1,limit:4})).status,200)
+ assert.equal((await post('/limit',{account,rev:1,limit:2})).status,409)
+ assert.equal((await read('/batches')).batches[0].accountLimit,8)
+ const pause=JSON.parse((await post('/operator-pause',{account,rev:2,paused:true})).body)
+ assert(pause.operatorUntil>Date.now())
+ assert.equal((await read('/health')).operatorPaused,true)
+ assert.equal((await post('/operator-pause',{account,rev:2,until:pause.operatorUntil,paused:false})).status,200)
+ assert.equal((await read('/health')).quotaPaused,true)
+ for(const path of ['/transport-release','/remedy','/emergency','/apply','/run'])assert.equal((await post(path,{})).status,403)
+ const stream=await openStream(port)
+ try{
+   assert(await waitFor(()=>stream.text.includes('"running":8')))
+   report.tasks.forEach((r,i)=>r.state=i<8?'review':'held')
+   report.pendingReview=false;save()
+   assert(await waitFor(()=>stream.text.includes('"occupied":0')))
+   assert(!JSON.stringify([stream.text,r,info,health]).includes('private-task'))
+   assert(!stream.text.includes('webPid'))
+ }finally{stream.req.destroy();stream.res.destroy()}
+ assert.equal((await read('/batches')).batches[0].state,'blocked')
+ assert.equal((await read('/recent')).recent.length,8)
+ assert.equal((await post('/account-switch',{id:other,rev:2})).status,200)
+ assert.equal((await read('/batches')).batches.length,0)
+})
+
+test('Codex history, tasks and digest-checked handoffs are account scoped and never acknowledge CLI review',linux,async t=>{
+ const {get,read,report,id,other,save,dir,workspace,write}=await codexPanel(t)
+ const body='仅显示在详情中的交接正文',note=createHash('sha256').update(body).digest('hex')
+ Object.assign(report,{pendingReview:true,applied:true})
+ report.tasks=report.tasks.slice(0,8).map(r=>({...r,state:'review',handoffExists:true,patch:'b'.repeat(64),note}))
+ report.tasks[1].task='password=EXAMPLE_HIDDEN'
+ delete report.peakRunning;delete report.requestedParallel;delete report.webPid
+ save()
+ writeFileSync(join(dir,'task1.md'),body)
+ writeFileSync(join(dir,'task2.md'),'内容不一致')
+ symlinkSync(join(dir,'task1.md'),join(dir,'task3.md'))
+ for(const [i,overrides] of [{webAccount:other},{webAccount:null},{smoke:true},{mode:'local'},{batch:id}].entries()){
+   const key='run-'+String(i).repeat(32),loc=join(workspace,key)
+   mkdirSync(loc);write(join(loc,'status.json'),{...report,batch:key,...overrides})
+   assert.equal((await get('/instruction/'+key+'/task1')).status,404)
+ }
+ write(join(workspace,'profile.json'),{mode:'docker',limit:3,image:'hidden'})
+ const projects=(await read('/workspaces')).projects
+ assert.deepEqual(projects,[{project:'仓库 ffffffff',id,revision:'eeeeeeeeeeee',count:1,repoLimit:3}])
+ const info=await read('/batches'),recent=await read('/recent')
+ assert.equal(info.batches.length,1)
+ assert.equal(info.batches[0].state,'applied')
+ assert.equal(info.batches[0].peakRunning,null)
+ assert.equal(recent.recent.length,8)
+ assert(!JSON.stringify([recent,info]).includes('private-task'))
+ const ref=id+'/task1'
+ assert.match((await read('/instruction/'+ref)).text,/private-task-0/)
+ assert(!(await read('/instruction/'+id+'/task2')).text.includes('EXAMPLE_HIDDEN'))
+ assert.equal((await read('/handoff/'+ref)).text,body)
+ assert.equal(existsSync(join(dir,'read.json')),false)
+ for(const path of ['/handoff/'+id+'/task2','/handoff/'+id+'/task3','/instruction/'+id+'/task0','/instruction/'+id+'/task9','/batch/'+id+'/task1','/past/'+id])assert.equal((await get(path)).status,404)
+ report.webAccount=other;save()
+ assert.equal((await get('/handoff/'+ref)).status,404)
+ assert.equal((await get('/batch/'+id)).status,404)
+})
+
+test('Codex ignores broken and linked records and does not treat an interrupted process as occupied',linux,async t=>{
+ const {read,report,save,id,workspace,dir}=await codexPanel(t)
+ report.webPid=-1;save()
+ const key='run-'+'b'.repeat(32)
+ symlinkSync(dir,join(workspace,key))
+ const bad=join(workspace,'run-'+'c'.repeat(32))
+ mkdirSync(bad);writeFileSync(join(bad,'status.json'),'{')
+ const info=await read('/batches')
+ assert.equal(info.incomplete,true)
+ assert.equal(info.batches.length,1)
+ assert.equal(info.occupied,0)
+ assert.equal(info.queued,0)
+ assert.equal(info.batches[0].state,'interrupted')
+ assert.equal((await read('/batch/'+id)).rows[0].state,'unknown')
+})
+
+test('DSH Web inventory and terminal collection responses omit private session IDs',async t=>{
+ const {state,port,close}=await start()
+ t.after(close)
+ const dir=join(state,'emergency'),runId='7'.repeat(32),sid='11111111-2222-3333-4444-555555555555'
+ mkdirSync(dir)
+ const file=join(dir,runId+'.json')
+ writeFileSync(file,JSON.stringify({runId,slot:'task7',phase:'done',createdAt:Date.now(),
+   sessionId:sid,sessionIdAfter:sid,session:{id:sid,calls:27},sessionRecorded:true}))
+ const original=readFileSync(file)
+ for(const path of ['/emergency','/emergency-view']){
+   const reply=await request(port,{path,headers:guarded(port)})
+   assert.equal(reply.status,200)
+   assert.equal(reply.body.includes(sid),false)
+   assert.equal(JSON.parse(reply.body).runs[0].sessionId,undefined)
+ }
+ for(const action of ['collect','list']){
+   const reply=await request(port,{method:'POST',path:'/emergency',headers:guarded(port),body:JSON.stringify({action,runId})})
+   assert.equal(reply.status,200)
+   assert.equal(reply.body.includes(sid),false)
+   if(action==='collect')assert.deepEqual(JSON.parse(reply.body).session,{verified:true,calls:27})
+ }
+ assert.deepEqual(readFileSync(file),original)
+})
+
+test('Codex Web tracks 32 running workers through status, health and events',linux,async t=>{
+ const {port,read,state,account,report,save,write,id}=await codexPanel(t)
+ write(join(state,'limits.json'),{account,rev:1,accounts:[{id:account,name:'test',provider:'ws',limit:32,confirmed:32}]})
+ Object.assign(report,{parallel:32,requestedParallel:32,accountLimit:32,repoLimit:32,peakRunning:32,remaining:0})
+ report.tasks=Array.from({length:32},(_,i)=>({state:'running',calls:i+1,peak:3600,
+   budget:{calls:i+1,peak:3600,usageHealthy:true,stage:'normal',pendingTools:0,unmatchedTools:0}}))
+ save()
+ const info=await read('/batches')
+ assert.deepEqual([info.limit,info.confirmed,info.developerLimit,info.running,info.occupied,info.queued],[32,32,32,32,32,0])
+ const batch=await read('/batch/'+id)
+ assert.equal(batch.rows.length,32)
+ assert.equal(batch.rows[31].slot,'task32')
+ assert.equal(batch.rows[31].calls,32)
+ assert.equal((await read('/health')).occupied,32)
+ const stream=await openStream(port)
+ try{
+  const event=await waitFor(()=>stream.text.includes('"occupied":32')?stream.text:null,3000)
+  assert.ok(event)
+ }finally{stream.req.destroy();stream.res.destroy()}
+})
+
+test('DSH limit updates require the effective account and a current revision',async t=>{
+ const {state,port,close}=await start()
+ t.after(close)
+ const file=join(state,'limits.json'),before=readFileSync(file)
+ for(const input of [{rev:1,limit:4,confirmQuota:4},{account:'developer',rev:1,limit:4,confirmQuota:4},{account:'original',rev:0,limit:4,confirmQuota:4}]){
+  const result=await request(port,{method:'POST',path:'/limit',headers:guarded(port),body:JSON.stringify(input)})
+  assert.equal(result.status,409)
+  assert.deepEqual(readFileSync(file),before)
+ }
+ const valid=await request(port,{method:'POST',path:'/limit',headers:guarded(port),body:JSON.stringify({account:'original',rev:1,limit:4,confirmQuota:4})})
+ assert.equal(valid.status,200)
+ assert.equal(JSON.parse(valid.body).limit,4)
+ const doc=JSON.parse(readFileSync(file))
+ assert.equal(doc.accounts.find(a=>a.id==='developer').limit,2)
 })

@@ -1,7 +1,9 @@
 """Pirten Codex native skill adapter. No daemon, MCP dependency or host volume."""
 import argparse, base64, concurrent.futures as futures, hashlib, io, json
 import mmap, tempfile, os, re, shutil, subprocess as sp, sys, tarfile, threading, time, uuid
+from contextlib import contextmanager
 from pathlib import Path
+import acceptance
 import retention
 
 HERE=Path(__file__).resolve().parent
@@ -36,6 +38,9 @@ def boundary(name):
 def schedule(plan,limit):
     jobs=plan["tasks"]
     check(isinstance(jobs,list) and 1<=len(jobs)<=32,"TASK_COUNT")
+    items=plan.get('itemIds',list(range(1,len(jobs)+1)))
+    check(isinstance(items,list) and len(items)==len(jobs) and all(type(i)==int and 1<=i<=32 for i in items)
+          and len(set(items))==len(items),'INVALID_ITEM_IDS')
     n=plan.get("parallel",len(jobs))
     check(type(n)==int and 1<=n<=32,"INVALID_PARALLEL")
     owned,dirs,latest,levels,edges={},{},{},[],[]
@@ -71,12 +76,12 @@ def schedule(plan,limit):
 def validate(plan,limit):
     return schedule(plan,limit)["parallel"]
 
-def snapshot(repo,base,output=None):
+def snapshot(repo,base,output=None,*,meta=None):
     if output is None:
         with tempfile.TemporaryDirectory(prefix="pirten-check-") as tmp:
             snapshot(repo,base,Path(tmp)/"source.tar")
             return True
-    meta=git(repo,"ls-tree","-rlz",base)
+    if meta is None:meta=git(repo,"ls-tree","-rlz",base)
     paths=set()
     for row in meta.split(b"\0")[:-1]:
         entry,raw=row.split(b"\t",1)
@@ -100,15 +105,21 @@ def snapshot(repo,base,output=None):
         check(seen==paths,"EXPORT_MISMATCH")
     return output
 
-def worker_config(effort="high"):
+def worker_config(provider,effort="high"):
     check(effort in EFFORTS,"INVALID_EFFORT")
     text=(HERE.parent/"profiles/worker.toml").read_text(encoding="utf8")
     default='model_reasoning_effort = "high"'
     check(text.count(default)==1 and f'model = "{MODEL}"' in text.splitlines(),"PROVIDER_CONFIG")
     text=text.replace(default,f'model_reasoning_effort = "{effort}"')
+    if provider=="free":return text.encode()
+    check(provider=="ws","WEB_ACCOUNT_INVALID")
+    for old,new in [('https://free.pirten.com/v1','https://api.pirten.com'),
+                    ('supports_websockets = false','supports_websockets = true\nenv_http_headers = { "x-openai-actor-authorization" = "PIRTEN_ACTOR" }')]:
+        check(text.count(old)==1,"PROVIDER_CONFIG")
+        text=text.replace(old,new)
     return text.encode()
 
-def payload(data,job,slot,mode,smoke,out,effort="high"):
+def payload(data,job,slot,mode,smoke,out,provider="free",effort="high"):
     def add(name,b,mode=0o644):
         member=tarfile.TarInfo(name)
         member.mode=mode
@@ -128,20 +139,105 @@ def payload(data,job,slot,mode,smoke,out,effort="high"):
         add("task.json",json.dumps(dict(slot=slot,prompt=prompt,files=job["files"],smoke=smoke,effort=effort,
                 sandbox="danger-full-access" if mode=="docker" else "workspace-write")).encode())
         for name in ["budget.py","check_calls.py"]:add(name,(HERE/name).read_bytes())
-        add("home/config.toml",worker_config(effort))
+        add("home/config.toml",worker_config(provider,effort))
         for name,dest in [("worker-AGENTS.md","AGENTS.md"),("worker-SKILL.md","skills/session-handoff/SKILL.md")]:
             text=(HERE/name).read_text(encoding="utf8").replace("{{SLOT}}",slot)
             interpreter="python3" if mode=="docker" or os.name!="nt" else "python"
             text=text.replace("python3 /opt/pirten-runtime/check_calls.py",interpreter+" ../check_calls.py")
             add("home/"+dest,text.encode())
 
-def environment(smoke):
+def web_selection():
+    path=HOME/"web"/"limits.json"
+    check(path.is_file(),"WEB_ACCOUNT_NOT_SELECTED")
+    doc=read(path)
+    account=doc["account"]
+    check(re.fullmatch(r"p[0-9a-f]{32}",account),"WEB_ACCOUNT_NOT_SELECTED")
+    items=[a for a in doc["accounts"] if a["id"]==account]
+    check(len(items)==1 and items[0]["provider"] in ("free","ws"),"WEB_ACCOUNT_INVALID")
+    limit=items[0]["limit"]
+    check(type(limit)==int and limit in (1,2,4,8,16,32) and limit<=items[0]["confirmed"],"WEB_ACCOUNT_INVALID")
+    return account,items[0]["provider"],limit
+
+def web_profile(cfg):
+    # An explicit opt-in selects the local panel account, even without a Web server.
+    check(sys.platform in ("linux","win32") and cfg["mode"]=="docker","ACCOUNT_REQUIRES_DOCKER")
+    account,provider,limit=web_selection()
+    selected=dict(cfg,limit=min(cfg["limit"],limit),repoLimit=cfg["limit"],accountLimit=limit,
+                  webAccount=account,webProvider=provider)
+    # doctor and plan only check availability. Resolve credentials at worker startup.
+    if sys.platform=="win32":
+        import web_vault
+        check(web_vault.present(HOME/"web",account),"WEB_ACCOUNT_EXPIRED")
+        return selected
+    try:
+        serial=command(["/usr/bin/keyctl","search","@u","user","pirten-codex:"+account],timeout=3).decode().strip()
+    except (OSError,ValueError,sp.TimeoutExpired):
+        raise ValueError("WEB_ACCOUNT_EXPIRED") from None
+    check(re.fullmatch(r"[1-9][0-9]*",serial),"WEB_ACCOUNT_INVALID")
+    return dict(selected,webSerial=serial)
+
+def operator_until(cfg):
+    # Only the dashboard's account-scoped operator marker can pause Web dispatches.
+    if not cfg.get("webAccount"):return 0
+    prefix="hold-"+cfg["webAccount"]+"-"
+    until=0
+    for path in (HOME/"web").glob(prefix+"*"):
+        stamp=path.name[len(prefix):]
+        if not re.fullmatch(r"[0-9]{13}",stamp) or int(stamp)<=time.time_ns()//1000000:continue
+        try:
+            marker=b"pirten:operator:no-new-sessions:v1"
+            if (not path.is_symlink() and path.is_file() and path.stat().st_size==len(marker)
+                    and path.read_bytes()==marker):until=max(until,int(stamp))
+        except FileNotFoundError:pass
+    return until
+
+@contextmanager
+def web_admission(cfg):
+    # Coordinate with limits.mjs only for the final check and initial publication.
+    # Image checks, snapshots and worker execution stay outside the account lock.
+    if not cfg.get("webAccount"):
+        yield
+        return
+    path=HOME/"web"/"limits.lock"
+    try:lock=path.open("x")
+    except FileExistsError:raise ValueError("WEB_ACCOUNT_BUSY") from None
+    try:
+        with lock:
+            check(web_selection()==(cfg["webAccount"],cfg["webProvider"],cfg["accountLimit"]),"WEB_ACCOUNT_CHANGED")
+            check(not operator_until(cfg),"OPERATOR_PAUSED")
+            yield
+    finally:path.unlink(missing_ok=True)
+
+def capacity(cfg,plan):
+    return dict(repoLimit=cfg.get("repoLimit",cfg["limit"]),accountLimit=cfg.get("accountLimit"),
+                requestedParallel=plan.get("parallel",len(plan["tasks"])))
+
+def environment(smoke,web_serial=None,provider="free",web_account=None):
     keep="PATH SYSTEMROOT WINDIR PATHEXT COMSPEC USERPROFILE LOCALAPPDATA APPDATA HOME TEMP TMP LANG LC_ALL DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG".split()
     env={k:os.environ[k] for k in keep if k in os.environ}
     if not smoke:
-        key=os.getenv("PIRTEN_API_KEY")
-        if not key and os.name=="nt" and (HOME/"free.dpapi").is_file():
-            key=dpapi((HOME/"free.dpapi").read_bytes(),False).decode()
+        if web_serial or web_account:
+            if sys.platform=="win32":
+                import web_vault
+                try:key,actor=web_vault.load(HOME/"web",web_account,provider)
+                except (OSError,ValueError):raise ValueError("WEB_ACCOUNT_EXPIRED") from None
+                sep=bool(actor)
+            else:
+                check(web_serial,"WEB_ACCOUNT_EXPIRED")
+                try:
+                    record=command(["/usr/bin/keyctl","pipe",web_serial],timeout=3).decode("ascii")
+                except (OSError,ValueError,sp.TimeoutExpired):
+                    raise ValueError("WEB_ACCOUNT_EXPIRED") from None
+                key,sep,actor=record.partition("\n")
+            check(re.fullmatch(r"[a-zA-Z0-9._-]{12,512}",key),"WEB_ACCOUNT_INVALID")
+            if provider=="ws":
+                check(actor.strip() and re.fullmatch(r"[a-zA-Z0-9._+ /=-]{1,4096}",actor),"WEB_ACCOUNT_INVALID")
+                env["PIRTEN_ACTOR"]=actor
+            else:check(provider=="free" and not sep,"WEB_ACCOUNT_INVALID")
+        else:
+            key=os.getenv("PIRTEN_API_KEY")
+            if not key and os.name=="nt" and (HOME/"free.dpapi").is_file():
+                key=dpapi((HOME/"free.dpapi").read_bytes(),False).decode()
         check(key and not re.search(r"\s",key),"NO_CREDENTIAL")
         env["PIRTEN_API_KEY"]=key
     return env
@@ -161,7 +257,7 @@ def safe_meter(row):
             "usageHealthy":row.get("usageHealthy") is True}
 
 def execute(data,cfg,smoke,progress=None):
-    env=environment(smoke)
+    env=environment(smoke,cfg.get("webSerial"),cfg.get("webProvider","free"),cfg.get("webAccount"))
     prefix=b""
     seal=None
     ref=cfg.get('_ref')
@@ -296,7 +392,14 @@ def doctor(cfg):
         cli=[shutil.which("codex.exe" if os.name=="nt" else "codex") or "codex"]
     helptext=command(cli+["exec","--help"])
     check(all(x in helptext for x in (b"--no-subagents",b"--effort",b"--sandbox",b"--dangerously-bypass-hook-trust")),"UNSUPPORTED_CLI")
-    return {"mode":cfg["mode"],"limit":cfg["limit"],"credentialPresent":bool(os.getenv("PIRTEN_API_KEY") or
+    network=dict(checked=False,code='NOT_CHECKED',scope='docker-bridge' if cfg['mode']=='docker' else 'host',
+                 modelRequest=False,authenticated=False)
+    if cfg.get('_checkNetwork'):
+        import runpy
+        diagnose=runpy.run_path(str(HERE/'network-check.py'))['diagnose']
+        network=diagnose(cfg.get('webProvider','free'),cfg.get('image') if cfg['mode']=='docker' else None)
+    return {"network":network,"mode":cfg["mode"],"limit":cfg["limit"],"repoLimit":cfg.get("repoLimit",cfg["limit"]),
+        "accountLimit":cfg.get("accountLimit"),"operatorUntil":operator_until(cfg),"credentialPresent":bool(cfg.get("webAccount") or os.getenv("PIRTEN_API_KEY") or
         (os.name=="nt" and (HOME/"free.dpapi").is_file())),"cli":True}
 
 def stream_state():
@@ -323,12 +426,15 @@ def run(repo,state,cfg,plan,smoke,parent=None):
         return run_snapshot(repo,state,cfg,plan,smoke,parent,Path(tmp)/"source.tar")
 
 def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
+    limits=capacity(cfg,plan)
     layout=schedule(plan,cfg["limit"])
     n=layout["parallel"]
     ids=layout["waves"][0]
     original=plan["tasks"]
+    stable=plan.get("itemIds",list(range(1,len(original)+1)))
     remaining=[j for i,j in enumerate(original,1) if i not in ids]
-    deferred={"parallel":plan.get("parallel",len(original)),"tasks":remaining} if remaining else None
+    deferred={"parallel":plan.get("parallel",len(original)),"tasks":remaining,
+              "itemIds":[item for i,item in enumerate(stable,1) if i not in ids]} if remaining else None
     plan={"tasks":[original[i-1] for i in ids]}
     doctor(cfg)
     clean(repo)
@@ -338,60 +444,73 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
     data=snapshot(repo,base,archive)
     if not smoke:
         check(not stream_state()["paused"],"TRANSPORT_HOLD")
-        environment(False)
+        if not cfg.get("webAccount"):environment(False)
         check(not (HOME/"rate-limit.json").exists(),"RATE_LIMIT_PAUSED")
     batch=state/(("smoke-" if smoke else "run-")+uuid.uuid4().hex)
-    batch.mkdir()
     stop=threading.Event()
     report={"batch":batch.name,"parent":parent,"base":base,"mode":cfg["mode"],"parallel":n,"smoke":smoke,
             "tasks":[dict(job,state="queued") for job in plan["tasks"]]}
+    if cfg.get("webAccount"):
+        report.update(webAccount=cfg["webAccount"],provider=cfg.get('webProvider'),webPid=os.getpid(),startedAt=time.time_ns()//1000000,
+                      peakRunning=0,**limits)
     if not smoke:report.update(model=MODEL,effort=cfg.get("effort","high"))
-    report.update(image=cfg.get("image"),currentItems=ids,dependencies=layout["dependencies"],remaining=len(remaining))
-    if deferred:
-        write(batch/"remaining.json",deferred)
-        report["queueDigest"]=sha((batch/"remaining.json").read_bytes())
+    report.update(image=cfg.get("image"),currentItems=[stable[i-1] for i in ids],
+                  originBatch=parent.get('originBatch',parent['batch']) if parent else batch.name,
+                  dependencies=[dict(item=stable[e['item']-1],after=[stable[i-1] for i in e['after']])
+                                for e in layout['dependencies']],remaining=len(remaining))
+    with web_admission(cfg):
+        batch.mkdir()
+        if deferred:
+            write(batch/"remaining.json",deferred)
+            report["queueDigest"]=sha((batch/"remaining.json").read_bytes())
+        write(batch/"status.json",report)
+        if not smoke:write(state/"latest.json",batch.name)
     mutex=threading.Lock()
     def update(i,**kwargs):
         with mutex:
             entry=report["tasks"][i]
+            if kwargs.get("state")=="running" and stop.is_set():kwargs["state"]="held"
             entry.update(kwargs)
+            if kwargs.get("state")=="running" and "peakRunning" in report:
+                report["peakRunning"]=max(report["peakRunning"],sum(t["state"]=="running" for t in report["tasks"]))
             if entry["state"] in ("held","blocked","review") or "budget" in kwargs:
                 write(batch/("task%d.checkpoint.json"%(i+1)),dict(version=1,batch=batch.name,
                       parent=parent,base=base,slot=i+1,requiresReview=True,**entry))
             write(batch/"status.json",report)
-    write(batch/"status.json",report)
-    if not smoke:write(state/"latest.json",batch.name)
     def one(i):
         slot="task"+str(i+1)
         job=plan["tasks"][i]
-        if stop.is_set():
-            update(i,state="held")
-            return
         update(i,state="running")
+        if report["tasks"][i]["state"]=="held":return
         try:
-            def package(stream):payload(data,job,slot,cfg["mode"],smoke,stream,cfg.get("effort","high"))
+            def package(stream):payload(data,job,slot,cfg["mode"],smoke,stream,cfg.get("webProvider","free"),cfg.get("effort","high"))
             if stop.is_set():
                 update(i,state="held")
                 return
             ref=dict(repo=state.name,batch=batch.name,slot=slot)
             result=execute(package,dict(cfg,_ref=ref),smoke,
                            lambda m:update(i,budget=m,calls=m["calls"],peak=m["peak"]))
-            if 'sessionRecorded' in result:
-                update(i,sessionRecorded=result['sessionRecorded'],sealedAt=result.get('sealedAt'))
-            if result.get("error"):stop.set()
-            if not smoke and result.get("error") in ("STREAM_DECODE","STREAM_SEND","STREAM_DISCONNECTED"):
-                with mutex:record_stream(batch.name,slot,result["error"],int(time.time()))
-                update(i,streamFailure=result["error"],replayAllowed=False)
+            calls=result.get("calls",0)
+            check(type(calls)==int and calls>=0,"BAD_USAGE")
+            meter=None
             if result.get("budget"):
                 meter=safe_meter(result["budget"])
-                update(i,budget=meter)
                 if not smoke:
                     if meter["stage"]=="stop" or meter["calls"]>=86 or meter["peak"]>=225000:result["error"]=result.get("error") or "BUDGET_STOP"
                     if meter["pendingTools"] or meter["unmatchedTools"]:result["error"]=result.get("error") or "TOOL_RESULT_PENDING"
-                    if not meter["usageHealthy"] or not meter["calls"] or not meter["peak"] or meter["stage"] in ("invalid","offline") or meter["calls"]!=result.get("calls"):
+                    if not meter["usageHealthy"] or not meter["calls"] or not meter["peak"] or meter["stage"] in ("invalid","offline") or meter["calls"]!=calls:
                         result["error"]=result.get("error") or "TELEMETRY_UNAVAILABLE"
             elif not smoke:
                 result["error"]=result.get("error") or "TELEMETRY_UNAVAILABLE"
+            # Close admission before publishing any result metadata, including the ID marker.
+            if result.get("error") or (not smoke and calls<18):
+                with mutex:stop.set()
+            if 'sessionRecorded' in result:
+                update(i,sessionRecorded=result['sessionRecorded'],sealedAt=result.get('sealedAt'))
+            if not smoke and result.get("error") in ("STREAM_DECODE","STREAM_SEND","STREAM_DISCONNECTED"):
+                with mutex:record_stream(batch.name,slot,result["error"],int(time.time()))
+                update(i,streamFailure=result["error"],replayAllowed=False)
+            if meter:update(i,budget=meter)
             if result.get("error")=="RATE_LIMIT":
                 stop.set()
                 write(HOME/"rate-limit.json",{"at":int(time.time())})
@@ -400,10 +519,8 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
                 body=""
                 result["error"]=result.get("error") or "SENSITIVE_HANDOFF"
             (batch/(slot+".md")).write_text(body,encoding="utf8")
-            calls=result.get("calls",0)
-            update(i,calls=calls,peak=result.get("peak",0),short=not smoke and calls<18,note=sha(body.encode()),handoffExists=bool(body.strip()))
             if result.get("error"):stop.set()
-            if not smoke and calls<18:stop.set()
+            update(i,calls=calls,peak=result.get("peak",0),short=not smoke and calls<18,note=sha(body.encode()),handoffExists=bool(body.strip()))
             if not result.get("patch"):raise ValueError(result.get("error") or "NO_PATCH")
             patch=base64.b64decode(result["patch"],validate=True)
             changed=audit(repo,patch,job["files"],check_index=False)
@@ -418,6 +535,7 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
             update(i,state="blocked",error=code(e))
     with futures.ThreadPoolExecutor(max_workers=n) as pool:
         list(pool.map(one,range(len(plan["tasks"]))))
+    report.pop("webPid",None)
     report["pendingReview"]=all(t["state"]=="review" for t in report["tasks"])
     write(batch/"status.json",report)
     return report
@@ -427,28 +545,27 @@ def code(e):
     if isinstance(e,FileNotFoundError):return "MISSING_FILE_OR_TOOL"
     return type(e).__name__
 
-def records(repo,state,args,cfg=None):
-    action=args.action
-    key=args.batch or (read(state/"latest.json") if (state/"latest.json").exists() else None)
-    if not key and action=="status":return {"state":"idle"}
-    check(key and re.fullmatch("run-[a-f0-9]{32}",key),"NO_BATCH")
-    batch=state/key
-    report=read(batch/"status.json")
-    check(report["batch"]==key and not report["smoke"],"BATCH_MISMATCH")
-    if action=="status":return report
-    if action=="recover":
-        # Caller holds the global OS lock. Never restart or mark interrupted work complete.
-        check(read(state/"latest.json")==key,"NOT_LATEST")
-        for i,entry in enumerate(report["tasks"],1):
-            if entry["state"] not in ("running","queued"):continue
-            entry.update(state="held" if entry["state"]=="queued" else "blocked",
-                         error="ORCHESTRATOR_INTERRUPTED")
-            write(batch/("task%d.checkpoint.json"%i),dict(version=1,batch=key,base=report["base"],
-                  slot=i,parent=report.get("parent"),requiresReview=True,**entry))
-        if "pendingReview" not in report:
-            report["pendingReview"]=all(t["state"]=="review" for t in report["tasks"])
-        write(batch/"status.json",report)
-        return report
+def candidate_tests(repo,batch,report,cfg,tree,proof,runner):
+    check(cfg["mode"]==report["mode"]=="docker","VERIFY_REQUIRES_DOCKER")
+    check(cfg["image"]==report["image"] and re.fullmatch(r"sha256:[a-f0-9]{64}",cfg["image"]),"IMAGE_CHANGED")
+    receipt=batch/"project-tests.json"
+    # A failed or interrupted rerun must never leave a prior pass looking current.
+    receipt.unlink(missing_ok=True)
+    local_engine()
+    fmt=git(repo,"rev-parse","--show-object-format").decode().strip()
+    meta=git(repo,"ls-tree","-rlz",tree)
+    digest=acceptance.manifest(meta,fmt)
+    with tempfile.TemporaryDirectory(prefix="pirten-verify-") as tmp:
+        archive=snapshot(repo,tree,Path(tmp)/"candidate.tar",meta=meta)
+        result=acceptance.run(cfg["image"],archive,runner,digest,fmt,environment(True))
+    check(head(repo)==report["base"],"BASE_CHANGED")
+    clean(repo)
+    row=dict(result,runner=runner,tree=tree,base=report["base"],image=report["image"],manifest=digest,
+             testedAt=time.time_ns()//1000000)
+    write(receipt,dict(batch=batch.name,receipt=proof,result=row))
+    return row
+
+def review_material(batch,report):
     notes=[]
     for i,entry in enumerate(report["tasks"],1):
         f=batch/("task%d.md"%i)
@@ -458,10 +575,54 @@ def records(repo,state,args,cfg=None):
         if entry.get("patch"):
             check(sha((batch/("task%d.patch"%i)).read_bytes())==entry["patch"],"PATCH_CHANGED")
         notes.append(body)
-    def digest(row):
-        return sha((json.dumps(row)+json.dumps(notes)).encode())
     original={k:v for k,v in report.items() if k not in ("applied","appliedTree")}
-    proof=digest(original)
+    return notes,sha((json.dumps(original)+json.dumps(notes)).encode())
+
+def recorded_tests(batch,report,proof=None):
+    try:
+        record=read(batch/"project-tests.json")
+        row=record["result"]
+        if proof is None:
+            _,proof=review_material(batch,report)
+            if read(batch/"read.json")!=proof:return {}
+        if (record["batch"]!=batch.name or proof!=record["receipt"] or
+            report["base"]!=row["base"] or report.get("image")!=row["image"] or
+            report.get("appliedTree",row["tree"])!=row["tree"] or row["runner"] not in acceptance.RUNNERS or
+            not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?",row["tree"]) or
+            not re.fullmatch(r"[a-f0-9]{64}",row["manifest"]) or
+            len(row["tree"])!=len(report["base"]) or type(row["testedAt"])!=int or row["testedAt"]<=0):return {}
+        result=acceptance.outcome(row)
+        if result["ok"] is not row["ok"]:return {}
+        limits={k:row["cgroupLimits"][k] for k in ("cpu","memory","pids")}
+        if not all(type(v) is bool for v in limits.values()):return {}
+        return {"projectTests":dict(result,cgroupLimits=limits,
+                **{k:row[k] for k in ("runner","tree","base","image","manifest","testedAt")})}
+    except (OSError,TypeError,ValueError,KeyError):return {}
+
+def records(repo,state,args,cfg=None):
+    action=args.action
+    key=args.batch or (read(state/"latest.json") if (state/"latest.json").exists() else None)
+    if not key and action=="status":return {"state":"idle"}
+    check(key and re.fullmatch("run-[a-f0-9]{32}",key),"NO_BATCH")
+    batch=state/key
+    report=read(batch/"status.json")
+    check(report["batch"]==key and not report["smoke"],"BATCH_MISMATCH")
+    if action=="status":return {**report,**recorded_tests(batch,report)}
+    if action=="recover":
+        # Caller holds the global OS lock. Never restart or mark interrupted work complete.
+        check(read(state/"latest.json")==key,"NOT_LATEST")
+        for i,entry in enumerate(report["tasks"],1):
+            if entry["state"] not in ("running","queued"):continue
+            entry.update(state="held" if entry["state"]=="queued" else "blocked",
+                         error="ORCHESTRATOR_INTERRUPTED")
+            write(batch/("task%d.checkpoint.json"%i),dict(version=1,batch=key,base=report["base"],
+                  slot=i,parent=report.get("parent"),requiresReview=True,**entry))
+        report.pop("webPid",None)
+        if "pendingReview" not in report:
+            report["pendingReview"]=all(t["state"]=="review" for t in report["tasks"])
+        write(batch/"status.json",report)
+        return report
+    notes,proof=review_material(batch,report)
     if action=="emergency":
         check(args.batch and key==read(state/"latest.json") and args.receipt==proof and read(batch/"read.json")==proof,"READ_HANDOFF")
         check(not report.get('applied') and 'pendingReview' in report and report['mode']==cfg['mode']=='docker', 'REPAIR_NOT_ALLOWED')
@@ -484,8 +645,8 @@ def records(repo,state,args,cfg=None):
         check(not sealed.get('usedBy'),'REPAIR_ALREADY_STARTED')
         check(report.get('provider')==cfg.get('webProvider'),'REPAIR_SCOPE_CHANGED')
         job={k:item[k] for k in ('task','files','acceptance')}
-        parent=dict(batch=key,slot=args.value,base=report['base'],emergency=True,callsBefore=ref['calls'])
-        return run(repo,state,dict(cfg,_resume=ref,effort=report['effort']),dict(parallel=1,tasks=[job]),False,parent)
+        parent=dict(batch=key,originBatch=report.get('originBatch',key),slot=args.value,base=report['base'],emergency=True,callsBefore=ref['calls'])
+        return run(repo,state,dict(cfg,_resume=ref,effort=report['effort']),dict(parallel=1,tasks=[job],itemIds=[report.get("currentItems",list(range(1,len(report["tasks"])+1)))[index]]),False,parent)
     if action=="next":
         check(key==read(state/"latest.json") and report.get("applied") and report.get("remaining"),"NO_PENDING_QUEUE")
         check(not args.value and report["mode"]==cfg["mode"] and report.get("image")==cfg.get("image"),"PLAN_CHANGED")
@@ -508,7 +669,7 @@ def records(repo,state,args,cfg=None):
             audit(repo,patch,t["files"],check_index=False)
             verified.append(patch)
         check(replay_tree(repo,report["base"],b"".join(verified))==report["appliedTree"],"INDEX_CHANGED")
-        return run(repo,state,cfg,plan,False,dict(batch=key,base=report["base"],head=current,
+        return run(repo,state,cfg,plan,False,dict(batch=key,originBatch=report.get("originBatch",key),base=report["base"],head=current,
                    applied=True,baseChanged=True,continuation=True))
     if action=="verify-read":
         check((batch/"read.json").exists() and read(batch/"read.json")==proof,"READ_HANDOFF")
@@ -516,10 +677,12 @@ def records(repo,state,args,cfg=None):
     if action=="handoff":
         check("pendingReview" in report and all(t["state"] not in ("running","queued") for t in report["tasks"]),"BATCH_IN_PROGRESS")
         write(batch/"read.json",proof)
-        return {"batch":key,"handoffs":notes,"receipt":proof,"base":report["base"],
+        return {"batch":key,"handoffs":notes,"receipt":proof,"base":report["base"],**recorded_tests(batch,report,proof),
                 "baseChanged":head(repo)!=report["base"],"parent":report.get("parent"),
                 "remaining":report.get("remaining",0),"dependencies":report.get("dependencies",[]),
+                "currentItems":report.get("currentItems"),"originBatch":report.get("originBatch",key),
                 "evidence":[{k:t.get(k) for k in ("state","error","budget","changed","patch","handoffExists","short","acceptance","files","sessionRecorded","sealedAt")} for t in report["tasks"]]}
+    check(action in ("apply","verify"),"UNEXPECTED_ACTION")
     check(not report.get("applied") and report.get("pendingReview"),"UNSETTLED")
     check((batch/"read.json").exists() and read(batch/"read.json")==args.receipt==proof,"READ_HANDOFF")
     check(head(repo)==report["base"],"BASE_CHANGED")
@@ -532,6 +695,14 @@ def records(repo,state,args,cfg=None):
         patches.append(b)
     combined=b"".join(patches)
     expected=replay_tree(repo,report["base"],combined)
+    checks={}
+    runner=args.value if action=="verify" else args.verify
+    if action=="verify" or runner:
+        check(runner in acceptance.RUNNERS,"INVALID_RUNNER")
+        result=candidate_tests(repo,batch,report,cfg,expected,proof,runner)
+        checks["projectTests"]=result
+        if action=="verify" or not result["ok"]:
+            return {"batch":key,"applied":False,"dispatched":False,**checks}
     check(head(repo)==report["base"],"BASE_CHANGED")
     clean(repo)
     git(repo,"apply","--check","--index","-",content=combined)
@@ -540,7 +711,7 @@ def records(repo,state,args,cfg=None):
     check(report["appliedTree"]==expected,"INDEX_CHANGED")
     report["applied"]=True
     write(batch/"status.json",report)
-    return {"batch":key,"applied":True,"committed":False,"remaining":report.get("remaining",0),"receipt":proof}
+    return {"batch":key,"applied":True,"committed":False,"remaining":report.get("remaining",0),"receipt":proof,**checks}
 
 def main():
     p=argparse.ArgumentParser()
@@ -548,12 +719,20 @@ def main():
     p.add_argument("--batch")
     p.add_argument("--receipt")
     p.add_argument("--image")
+    p.add_argument("--account","--web-account",dest="web_account",action="store_true",help="Use the selected local panel account in Docker")
     p.add_argument("--effort",type=str.lower,choices=EFFORTS,help="Reasoning effort for plan/run (default high) or next (inherits)")
-    p.add_argument("action",choices=["sessions","prune","emergency","source","init","limit","credential","doctor","plan","run","status","recover","handoff","apply","next","smoke","resume-transport","resume-quota"])
+    p.add_argument("--network",action="store_true",help="Check DNS, TCP and verified TLS with doctor, without model requests")
+    p.add_argument("--verify",choices=acceptance.RUNNERS,help="Require a fresh offline suite to pass before apply")
+    p.add_argument("action",choices=["sessions","prune","emergency","source","init","limit","credential","doctor","plan","run","status","recover","handoff","verify","apply","next","smoke","resume-transport","resume-quota"])
     p.add_argument("value",nargs="?")
     p.add_argument("extra",nargs="*")
     args=p.parse_args()
     if args.effort:check(args.action in ("plan","run","next"),"EFFORT_ACTION")
+    if args.network:check(args.action=="doctor","NETWORK_ACTION")
+    if args.verify:check(args.action=="apply","VERIFY_ACTION")
+    if args.action=="verify":check(args.value in acceptance.RUNNERS,"INVALID_RUNNER")
+    if args.action=="apply":check(args.value is None,"UNEXPECTED_ARGUMENT")
+    if args.web_account:check(args.action in ("doctor","plan","run","next","emergency"),"WEB_ACCOUNT_ACTION")
     if args.action=="source":
         from public_source import build
         check(args.value and "--repo" in sys.argv,"SOURCE_TARGET")
@@ -596,20 +775,23 @@ def main():
         report=records(repo,state,args)
         if stream_state()["paused"]:return {**report,"transportHold":True}
         return report
-    if args.action in ("apply","recover"):
+    if args.action=="recover" or args.action=="apply" and not args.verify:
         with lockfile(HOME/"active.lock"):return records(repo,state,args)
     check(cfgfile.is_file(),"INITIALIZE_MODE_FIRST")
     cfg=read(cfgfile)
     check(cfg["mode"] in ("docker","local") and type(cfg["limit"])==int and 1<=cfg["limit"]<=32,"BAD_PROFILE")
-    check(not {"_resume","_ref","webAccount","webSerial","webProvider","effort","accountLimit","repoLimit"}.intersection(cfg),"BAD_PROFILE")
+    check(not {"_resume","_ref","_checkNetwork","webAccount","webSerial","webProvider","effort","accountLimit","repoLimit"}.intersection(cfg),"BAD_PROFILE")
+    if args.web_account:cfg=web_profile(cfg)
     if args.effort:cfg=dict(cfg,effort=args.effort)
+    if args.action in ("verify","apply"):
+        with lockfile(HOME/"active.lock"):return records(repo,state,args,cfg)
     if args.action=="resume-transport":
         check(args.value=="confirmed","CHECK_TRANSPORT_FIRST")
         with lockfile(HOME/"active.lock"):
             check(stream_state()["paused"],"NO_TRANSPORT_HOLD")
             write(HOME/"transport.json",{"paused":False,"events":[]})
         return {"transportHold":False,"dispatched":False}
-    if args.action=="doctor":return {**doctor(cfg),"transportHold":stream_state()["paused"],"paused":(HOME/"rate-limit.json").exists(),"profile":str(cfgfile)}
+    if args.action=="doctor":return {**doctor(dict(cfg,_checkNetwork=args.network)),"transportHold":stream_state()["paused"],"paused":(HOME/"rate-limit.json").exists(),"profile":str(cfgfile)}
     if args.action=="limit":
         check(args.value and args.value.isdecimal() and 1<=int(args.value)<=32,"INVALID_LIMIT")
         with lockfile(HOME/"active.lock"):
@@ -637,7 +819,8 @@ def main():
         clean(repo)
         base=head(repo)
         snapshot(repo,base)
-        return {"mode":cfg["mode"],"base":base,**layout,"count":len(plan["tasks"]),"dispatched":False,
+        return {"mode":cfg["mode"],"base":base,**layout,**capacity(cfg,plan),"operatorUntil":operator_until(cfg),
+                "count":len(plan["tasks"]),"dispatched":False,
                 "model":MODEL,"effort":cfg.get("effort","high")}
     with lockfile(HOME/"active.lock"):
         parent=None
@@ -658,7 +841,8 @@ if __name__=="__main__":
     try:
         result=main()
         print(json.dumps(result,ensure_ascii=True))
-        if result.get("pendingReview") is False:sys.exit(2)
+        if result.get("network",{}).get("checked") and not result["network"].get("ok"):sys.exit(2)
+        if result.get("pendingReview") is False or (result.get("applied") is False and result.get("projectTests",{}).get("ok") is False):sys.exit(2)
     except Exception as exc:
         print(json.dumps({"error":code(exc),"dispatched":"check status before retry"}))
         sys.exit(1)

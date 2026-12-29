@@ -9,6 +9,7 @@ import {policy,seats,validId} from './limits.mjs'
 import {fail,redact} from './safety.mjs'
 import {digest,rememberSession} from './core.mjs'
 import {readJsonState} from './state.mjs'
+import {sealedExpiry} from './session-policy.mjs'
 import {readSidecar,writeSidecar,validBatch,validSlot} from './sidecar.mjs'
 
 const exec=promisify(execFile)
@@ -292,6 +293,16 @@ export async function verifiedPlan(id,loader){
  if(!info||digest(info.w,info.head,info.scope)!==id)fail('PLAN_MISMATCH','隔离计划校验失败')
  return info
 }
+function recoveryExpiry(state,id,slot,metrics){
+ let until
+ try{
+  const repairs=listRecords(state).filter(record=>record.batch===id&&record.slot===slot)
+  until=sealedExpiry(metrics,repairs,Math.ceil(fs.lstatSync(join(state,id,slot+'.final')).mtimeMs))
+ }catch{fail('RETENTION_EVIDENCE','无法核验封存期限，保留现场')}
+ if(until===null)fail('EMERGENCY_BUSY','该槽位尚在运行或有未结束的修复记录')
+ if(Date.now()>=until)fail('SESSION_EXPIRED','封存会话已超过 6 小时保留期，无法原地续跑')
+ return until
+}
 async function loadTarget(state,batch,slot,deps={}){
  if(!/^[a-z][a-z0-9_-]{0,31}$/.test(slot||''))fail('INVALID_SLOT','无效槽位')
  const id=resolveBatch(state,batch)
@@ -301,7 +312,8 @@ async function loadTarget(state,batch,slot,deps={}){
  if(!final?.metrics)fail('TARGET_NOT_FOUND','该槽位没有封存记录')
  const metrics=final.metrics
  if(metrics.sealed!==true)fail('NOT_SEALED','该槽位尚未封存')
- if(metrics.released===true)fail('SEALED_RELEASED','该槽位容器已释放，无法原地续跑')
+ if(metrics.released===true||metrics.retiring)fail('SEALED_RELEASED','该槽位容器已释放或正在清理，无法原地续跑')
+ const expiresAt=recoveryExpiry(state,id,slot,metrics)
  const plan=await verifiedPlan(id,deps.loadPlan||loadPlan)
  if(plan.head!==planFile.head)fail('PLAN_MISMATCH','批次基线与隔离计划不一致')
  const task=plan.w?.tasks?.find(item=>item.slot===slot)
@@ -311,7 +323,7 @@ async function loadTarget(state,batch,slot,deps={}){
  const provider=scope.provider??planFile.provider??({original:'free',developer:'ws'}[account])
  if(!validId(account)||!['free','ws'].includes(provider))fail('ACCOUNT_UNSUPPORTED','该批次的账户类型不支持原地续跑')
  if(scope.native!==true||scope.channel!=='pirten')fail('UNSUPPORTED_BATCH','仅支持原生隔离槽位')
- return {id,planFile,final,metrics,plan,task,account,provider,loc:location(id,slot),outcome:safeJson(join(state,id,'outcome.json'))}
+ return {id,planFile,final,metrics,plan,task,account,provider,expiresAt,loc:location(id,slot),outcome:safeJson(join(state,id,'outcome.json'))}
 }
 function makeBackend(deps={}){
  const run=deps.docker||docker
@@ -419,7 +431,7 @@ export async function inspectEmergency(batch,slot,{state=defaultState,deps={}}={
  const backend=makeBackend(deps)
  const {id,plan,metrics,final,task,account,provider,loc}=target
  const report={ok:true,action:'emergency-inspect',batch:id.slice(0,12),batchId:id,slot,account,provider,
-  stateStatus:target.outcome?.status??'unknown',
+  stateStatus:target.outcome?.status??'unknown',expiresAt:target.expiresAt,
   issues:sealedIssues(metrics,final.result?.exit),
   record:{calls:metrics.calls??null,peakInput:metrics.peakInput??null,exit:final.result?.exit??null,commit:metrics.commit??null,
    gitAudit:metrics.gitAudit??null,archived:!!metrics.archived,released:!!metrics.released,flags:metrics.flags||[],
@@ -430,6 +442,7 @@ export async function inspectEmergency(batch,slot,{state=defaultState,deps={}}={
   const container=await backend.inspect(id,slot,state)
   report.container={name:container.name,id:container.cid,status:container.status}
   if(container.status==='running')fail('CONTAINER_RUNNING','封存容器仍在运行')
+  recoveryExpiry(state,id,slot,metrics)
   await backend.start(container.name)
   try{
    const read=await backend.readSlot(container.cid,container.loc,slot,'')
@@ -464,6 +477,7 @@ export async function runEmergency({batch,slot,prompt,state=defaultState,deps={}
  await withLock(state,async()=>{
   const latest=safeJson(join(state,id,slot+'.final'))?.metrics
   if(!latest?.sealed||latest.released||latest.retiring)fail('SEALED_RELEASED','封存会话已清理或正在清理')
+  recoveryExpiry(state,id,slot,latest)
   const current=policy(state)
   const occupiedNow=seats(state).length+activeRecords(state,now).length
   if(occupiedNow>=current.limit)
@@ -486,6 +500,7 @@ export async function runEmergency({batch,slot,prompt,state=defaultState,deps={}
   const range=await backend.gitRange(container.cid,container.loc,plan.head,read.head||'HEAD')
   const checked=validateSlotRead(read,{metrics,loc:container.loc,owned:task.owned_files,base:plan.head,expectedHead,range})
   if(!await rememberSession(state,id,slot,checked.sessionId))fail('SESSION_ID_MISSING','会话 ID 未登记')
+  record.sessionRecorded=true
   if(record.promptSource==='default'&&record.governorNote){
    text=defaultPrompt(record.governorNote)
    record.promptSha256=sha256(text)

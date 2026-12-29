@@ -9,7 +9,7 @@ p=Path('/workspace')/project
 os.umask(0o077)
 p.mkdir()
 for name,data in json.load(sys.stdin).items():
-    assert name in ('guard.mjs','safety.mjs','limits.mjs','lifecycle.mjs','isolation.mjs','session_metrics.py')
+    assert name in ('guard.mjs','safety.mjs','limits.mjs','lifecycle.mjs','operators.mjs','isolation.mjs','session_metrics.py')
     (p/name).write_text(data)
 def git(*args):
     return sp.check_output(['git','-C',str(p),*args],text=True).strip()
@@ -18,7 +18,7 @@ git('add','--',*sorted(x.name for x in p.iterdir() if x.is_file()))
 git('-c','user.name=DSH','-c','user.email=local@example.invalid','commit','-qm','Pin plugin modules for offline regression')
 (p/'.git'/'dsh-owner').write_text(json.dumps([ws,sid]))
 print(git('rev-parse','HEAD'))`
- const files=Object.fromEntries(['guard.mjs','safety.mjs',...(wide?['limits.mjs','lifecycle.mjs','isolation.mjs','session_metrics.py']:[])].map(file=>[file,readFileSync(new URL(file,import.meta.url),'utf8')]))
+ const files=Object.fromEntries(['guard.mjs','safety.mjs',...(wide?['limits.mjs','lifecycle.mjs','operators.mjs','isolation.mjs','session_metrics.py']:[])].map(file=>[file,readFileSync(new URL(file,import.meta.url),'utf8')]))
  return await input(['exec','-i',await inspect(vault),'python3','-I','-B','-c',code,project,ws,session],JSON.stringify(files))
 }
 export const checks=[

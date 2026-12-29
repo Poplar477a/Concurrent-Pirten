@@ -1,27 +1,31 @@
-import {retentionMs,scheduleRetention} from './retention.mjs'
-import {operatorPause,setOperatorPause} from './lifecycle.mjs'
+import {scheduleRetention} from './retention.mjs'
+import {sealedExpiry} from './session-policy.mjs'
+import {operatorPause,updateOperatorPause} from './operators.mjs'
 import {readSidecar} from './sidecar.mjs'
 import {externalRecovery} from './coordinator.mjs'
 import {classifySlots,transportState,acknowledge} from './transport.mjs'
-import {policy,seats,updateLimit,levels,profiles,switchAccount} from './limits.mjs'
+import {servePanel} from './panel-http.mjs'
+import {policy,seats,updateLimit,levels,developerLimit,profiles,switchAccount} from './limits.mjs'
 import {bindingStats} from './bindings.mjs'
 import {rollup} from './supervision.mjs'
 import {sourceActivity} from './source-job.mjs'
 import {importProfile} from './accounts.mjs'
 import {safeText,sentPrompt,historicPrompt} from './instructions.mjs'
 import {catalog,loadPlan} from './isolation.mjs'
-import http from 'node:http'
 import fs from 'node:fs'
 import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
 import {homedir} from 'node:os'
 import {createHash} from 'node:crypto'
 import {compile,reviewSuffix,status,history,lengthState,wave,project,leases,outcomeFor} from './core.mjs'
 import {listEmergency,inspectEmergency,runEmergency,collectEmergency,occupied,publicRecord,listRecords} from './emergency.mjs'
 
+// Source checkouts also support the original --codex service invocation.
+// The standalone DSH installation has no Codex entry or credential helper.
+const codexEntry=join(import.meta.dirname,'codex-web.mjs')
+const codex=fs.existsSync(codexEntry)?await import(pathToFileURL(codexEntry)):null
 const defaultRoot=join(homedir(),'.dsh/state/pirten')
 const version=JSON.parse(fs.readFileSync(new URL('./package.json',import.meta.url))).version
-const POST_PATHS=['/limit','/account-import','/account-switch','/transport-release','/operator-pause','/remedy','/emergency']
-const EXTERNAL_POST=['/remedy','/operator-pause','/emergency']
 
 export function groups(base=defaultRoot){
  const dir=join(base,'native')
@@ -54,9 +58,16 @@ function usage(row,receipt){
    ...(row.lengthState?{lengthState:lengthState({...row,calls,peakInput})}:{})}
 }
 
-export function createDashboard({state=defaultRoot,external=false,port=external?18734:18732,listen=true,maxConcurrent=64,maxStreams=16}={}){
- const connectionCap=Number.isInteger(maxConcurrent)&&maxConcurrent>0?maxConcurrent:64
- const streamCap=Number.isInteger(maxStreams)&&maxStreams>0?maxStreams:16
+function webEmergency(record){
+ const {sessionId,sessionIdAfter,session,...view}=publicRecord(record)
+ return {...view,...(session?{session:{verified:!!session.id,calls:session.calls}}:{})}
+}
+
+export function createDashboard({state=defaultRoot,external=false,codexAccounts=false,port=external?18734:18732,listen=true,maxConcurrent=64,maxStreams=16}={}){
+ if(codexAccounts){
+   if(!codex||external||state===defaultRoot)throw Error('Invalid Codex dashboard')
+   return codex.createCodexWeb({state,port,listen,maxConcurrent,maxStreams})
+ }
  const cache=new Map()
  function inventory(compact=false){
    const {items}=listEmergency({state})
@@ -68,7 +79,7 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
    const records=listRecords(state).filter((run,i)=>i<32||['reserved','launched'].includes(run.phase))
      .map(run=>{
        const {runId,slot,phase,exit,callsBefore,callsAfter,callsObserved,sessionPreserved,governorNote,note}=run
-       return {...(compact?{}:publicRecord(run)),runId,slot,phase,exit,callsBefore,callsAfter,callsObserved,sessionPreserved,governorNote,note,
+       return {...(compact?{}:webEmergency(run)),runId,slot,phase,exit,callsBefore,callsAfter,callsObserved,sessionPreserved,governorNote,note,
          outsideCount:run.outsideFiles?.length,verified:phase==='done'&&readSidecar(state,run.batch,slot)?.runId===runId}
      })
    return {ok:true,count:display.length,items:display,runs:records,policy:policy(state),occupied:occupied(state)}
@@ -155,7 +166,7 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
     return {version,repairRevision:repairKey(),repairing:Math.max(0,total-slots),occupied:total,
       operatorUntil:operatorPause(state,p.account),transport:transportState(state,p),
       bindings:bindingStats(join(state,'native')),groups:groups(state),preparations:sourceActivity(),
-      batches:list({updates:true}),...profiles(state),...p,levels}
+      batches:list({updates:true}),...profiles(state),...p,levels,developerLimit}
   })
   if(path==='/recent'){
     const sample=await memo('recent',45000,async()=>({recent:await history()}))
@@ -181,10 +192,10 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
         const {phase,callsObserved,runId,exit,sessionPreserved}=latest
         telemetry.repair={phase,callsObserved,runId,exit,sessionPreserved,verified:telemetry.emergency?.runId===runId}
       }
+      if(history.some(record=>record.sessionRecorded===true))telemetry.sessionRecorded=true
       if(telemetry.sealed&&!telemetry.released){
-        const at=telemetry.sealedAt??fs.statSync(join(state,batch.id,slot+'.final')).mtimeMs
-        if(!history.some(r=>['reserved','launched'].includes(r.phase)))
-          telemetry.expiresAt=Math.max(at,...history.map(r=>r.finishedAt||0))+retentionMs
+        try{telemetry.expiresAt=sealedExpiry(telemetry,history,Math.ceil(fs.statSync(join(state,batch.id,slot+'.final')).mtimeMs))}
+        catch{telemetry.retentionUnknown=true}
       }
       return usage({slot,exit,seconds,summary:plan.tasks.find(t=>t.slot===slot)?.task?.slice(0,115),container:loc?.name,dir:loc?.dir,base:r.head,legacy:r.legacy,expected:loc?.branch,...telemetry},telemetry.emergency)
     })
@@ -202,10 +213,6 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
    }
   }catch{}finally{collecting=false}
  }
- const clients=new Set()
- let inFlight=0
- let sampling=false
- let host='127.0.0.1:'+port
 // Read-only diagnostic snapshot. Strict whitelist: never includes task text,
 // prompts, credentials, paths, session/workspace hashes or raw error messages.
  function health(){
@@ -242,148 +249,53 @@ export function createDashboard({state=defaultRoot,external=false,port=external?
   }catch{}
   return out
  }
- async function publish(){
-  if(!clients.size||sampling)return
-  sampling=true
-  try{
-    const snapshot=await data('/batches')
-    const active=snapshot.batches.filter(b=>b.active&&b.state==='pending')
-    const states=await Promise.all(active.map(b=>data('/batch/'+b.id)))
-    const rows=states.flatMap(r=>r.rows)
-    const running=states.some(s=>s.telemetry)?null:rows.filter(r=>(r.executorRunning||r.running)&&!r.sealed).length
-    const frame=JSON.stringify({...snapshot,running,queued:rows.filter(r=>r.queued).length,at:Date.now()})
-    for(const res of clients)if(!res.writableNeedDrain)res.write('data: '+frame+'\n\n')
-  }catch{for(const res of clients)res.write('event: unavailable\ndata: {}\n\n')}
-  finally{sampling=false}
+ async function post(path,input){
+  let next
+  if(path==='/operator-pause'){
+    next=updateOperatorPause(input,state)
+  }else if(path==='/remedy'){
+    if(!/^[a-f0-9]{64}$/.test(input.batch)||!input.receipt||!input.validUntil||input.confirm!==true)throw Error('invalid request')
+    const result=await externalRecovery(input.batch,input)
+    next={ok:result.ok,code:result.error?.code,dispatched:!!result.dispatched,jobs:result.jobs}
+  }else if(path==='/emergency'){
+    const action=input?.action||'run'
+    if(!['run','inspect','collect','list'].includes(action)||
+       ['run','inspect'].includes(action)&&(typeof input.batch!=='string'||typeof input.slot!=='string')||
+       action==='collect'&&(typeof input.runId!=='string'||!/^[a-f0-9]{32}$/.test(input.runId)))throw Error('invalid request')
+    try{
+      if(action==='inspect'){
+        next=webEmergency(await inspectEmergency(input.batch,input.slot,{state}))
+      }else if(action==='run'){
+        const prompt=typeof input.prompt==='string'&&input.prompt.trim()?input.prompt:undefined
+        next=webEmergency(await runEmergency({batch:input.batch,slot:input.slot,prompt,state}))
+      }else if(action==='collect'){
+        next={ok:true,action:'emergency-status',...webEmergency(await collectEmergency(input.runId,{state}))}
+      }else if(action==='list'){
+        next=inventory()
+      }
+    }catch(error){
+      next={ok:false,code:error.code||'EMERGENCY_FAILED',message:String(error.message||'').slice(0,300)}
+    }
+  }else if(path==='/transport-release'){
+    const p=policy(state)
+    if(input.rev!==p.rev||seats(state).length)return null
+    next=acknowledge(state,p,input.revision)
+  }else if(path==='/account-switch'){
+    next=switchAccount(input,state)
+  }else if(path==='/limit')next=typeof input.account==='string'?updateLimit(input,state):null
+  else next=await importProfile(input)
+  if(next)cache.delete('batches')
+  return next
  }
- const web=http.createServer(async(req,res)=>{
-   res.setHeader('Cache-Control','no-store')
-   res.setHeader('X-Content-Type-Options','nosniff')
-   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-   res.setHeader('Cross-Origin-Resource-Policy','same-origin')
-   const end=(code,body='')=>{res.writeHead(code);res.end(body)}
-   if(req.headers.host!==host||
-      (req.headers.origin&&req.headers.origin!=='http://'+host))return end(403)
-   try{
-    // /health stays available (and read-only) even while connection slots are saturated.
-    if(req.method==='GET'&&req.url==='/health'){
-      if(req.headers['x-pirten-view']!=='1')return end(403)
-      res.setHeader('Content-Type','application/json')
-      let body
-      try{body=JSON.stringify(health())}catch{body=JSON.stringify({ok:false,name:'pirten-dashboard',version})}
-      return end(200,body)
-    }
-    if(inFlight>=connectionCap){
-      res.setHeader('Content-Type','application/json')
-      res.setHeader('Retry-After','1')
-      return end(503,JSON.stringify({ok:false,code:'BUSY'}))
-    }
-    inFlight++
-    let released=false
-    const release=()=>{if(released)return;released=true;inFlight--}
-    res.once('finish',release)
-    res.once('close',release)
-    res.once('error',release)
-    if(external&&req.method==='POST'&&!EXTERNAL_POST.includes(req.url))return end(403)
-    if(req.method==='POST'&&POST_PATHS.includes(req.url)){
-      const max=req.url==='/account-import'?262144:req.url==='/emergency'?65536:req.url==='/remedy'?512:256
-      if(req.headers.origin!=='http://'+host||req.headers['x-pirten-view']!=='1'||
-         req.headers['content-type']!=='application/json')return end(403)
-      if(req.headers['content-length']!==undefined&&!(Number(req.headers['content-length'])<=max))return end(413)
-      req.setEncoding('utf8')
-      const chunks=[]
-      let bytes=0
-      for await(const chunk of req){
-        bytes+=Buffer.byteLength(chunk)
-        if(bytes>max)return end(413)
-        chunks.push(chunk)
-      }
-      const body=chunks.join('')
-      let next
-      try{
-        const input=JSON.parse(body)
-        if(req.url==='/operator-pause'){
-          const p=policy(state)
-          if(input.rev!==p.rev||input.account!==p.account||typeof input.paused!=='boolean')return end(409,'{}')
-          next={ok:true,operatorUntil:setOperatorPause(state,p.account,input.until??0,input.paused)}
-        }else if(req.url==='/remedy'){
-          if(!/^[a-f0-9]{64}$/.test(input.batch)||!input.receipt||!input.validUntil||input.confirm!==true)return end(400)
-          const result=await externalRecovery(input.batch,input)
-          next={ok:result.ok,code:result.error?.code,dispatched:!!result.dispatched,jobs:result.jobs}
-        }else if(req.url==='/emergency'){
-          const action=input?.action||'run'
-          try{
-            if(action==='inspect'){
-              if(typeof input.batch!=='string'||typeof input.slot!=='string')return end(400)
-              next=await inspectEmergency(input.batch,input.slot,{state})
-            }else if(action==='run'){
-              if(typeof input.batch!=='string'||typeof input.slot!=='string')return end(400)
-              const prompt=typeof input.prompt==='string'&&input.prompt.trim()?input.prompt:undefined
-              next=await runEmergency({batch:input.batch,slot:input.slot,prompt,state})
-            }else if(action==='collect'){
-              if(typeof input.runId!=='string'||!/^[a-f0-9]{32}$/.test(input.runId))return end(400)
-              next={ok:true,action:'emergency-status',...publicRecord(await collectEmergency(input.runId,{state}))}
-            }else if(action==='list'){
-              next=inventory()
-            }else return end(400)
-          }catch(error){
-            next={ok:false,code:error.code||'EMERGENCY_FAILED',message:String(error.message||'').slice(0,300)}
-          }
-        }else if(req.url==='/transport-release'){
-          const p=policy(state)
-          if(input.rev!==p.rev||seats(state).length)return end(409,'{}')
-          next=acknowledge(state,p,input.revision)
-        }else next=req.url==='/limit'?updateLimit(input,state):req.url==='/account-switch'?switchAccount(input,state):await importProfile(input)
-      }catch{return end(400)}
-      res.setHeader('Content-Type','application/json')
-      if(!next)return end(409,'{}')
-      cache.delete('batches')
-      void publish()
-      return end(200,JSON.stringify(next))
-    }
-    if(req.method!=='GET')return end(403)
-    if(req.url==='/events'){
-      if(req.headers['sec-fetch-site']!=='same-origin')return end(403)
-      if(clients.size>=streamCap){
-        res.setHeader('Content-Type','application/json')
-        return end(503,JSON.stringify({ok:false,code:'STREAM_LIMIT'}))
-      }
-      res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Connection':'keep-alive'})
-      res.write('retry: 2500\n\n')
-      clients.add(res)
-      res.once('close',()=>clients.delete(res))
-      void publish()
-      return
-    }
-    if(req.url==='/'||req.url==='/view.js'){
-      const js=req.url!=='/'
-      res.setHeader('Content-Type',js?'text/javascript; charset=utf-8':'text/html; charset=utf-8')
-      return end(200,fs.readFileSync(new URL(js?'./view.js':'./dashboard.html',import.meta.url)))
-    }
-    if(req.headers['x-pirten-view']!=='1')return end(403)
-    res.setHeader('Content-Type','application/json')
-    const payload=await data(req.url)
-    return payload?end(200,JSON.stringify(payload)):end(404)
-   }catch{return end(503)}
- })
- web.on('error',e=>{if(e.code!=='EADDRINUSE')console.error('Pirten dashboard unavailable')})
- web.headersTimeout=15000
- web.requestTimeout=30000
- web.keepAliveTimeout=5000
- let stopRetention
- web.once('listening',()=>{
-   if(!external&&state===defaultRoot&&port===18732)stopRetention=scheduleRetention(state)
-   const address=web.address()
-   if(address&&typeof address==='object')host='127.0.0.1:'+address.port
- })
- const tick=setInterval(publish,1000);tick.unref()
- const rescueTick=setInterval(collectEmergencies,5000);rescueTick.unref()
- web.once('close',()=>{clearInterval(tick);clearInterval(rescueTick);stopRetention?.()})
- if(listen)web.listen(port,'127.0.0.1')
- return web
+ return servePanel({data,health,post,external,port,version,listen,maxConcurrent,maxStreams,collectEmergencies,
+   onListen:()=>{if(!external&&state===defaultRoot&&port===18732)return scheduleRetention(state)}})
 }
 export function dashboard(options={}){return createDashboard(options)}
 if(process.argv[1]&&import.meta.filename===process.argv[1]){
  const external=process.argv[2]==='--remedy'
- createDashboard({external,port:external?18734:18732})
+ if(process.argv[2]==='--codex'){
+   if(!codex)throw Error('Codex Web is not installed')
+   codex.startCodexWeb()
+ }
+ else createDashboard({external,port:external?18734:18732})
 }

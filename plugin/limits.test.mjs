@@ -80,8 +80,14 @@ test('active repairs preserve limit, revision, quota and developer checks',t=>{
  repair(dir,'run','done')
  assert.equal(switchAccount({id:'developer',rev:1},dir).account,'developer')
  repair(dir,'next','launched')
- assert.equal(updateLimit({limit:4,rev:2,confirmQuota:4},dir),null)
- assert.equal(updateLimit({limit:2,rev:2},dir).limit,2)
+ assert.equal(updateLimit({limit:8,rev:2},dir),null)
+ assert.equal(updateLimit({limit:8,account:'original',rev:2,confirmQuota:8},dir),null)
+ assert.equal(updateLimit({limit:8,account:'developer',rev:2,confirmQuota:8},dir).limit,8)
+ assert.equal(updateLimit({limit:4,rev:2},dir),null)
+ assert.equal(updateLimit({limit:64,rev:3,confirmQuota:64},dir),null)
+ assert.equal(updateLimit({limit:16,rev:3,confirmQuota:16},dir).limit,16)
+ assert.equal(updateLimit({limit:32,rev:4,confirmQuota:32},dir).limit,32)
+ assert.equal(updateLimit({limit:2,rev:5},dir).limit,2)
 })
 
 test('account switching still checks revision, account, seats, active file and unsettled batches',t=>{
@@ -99,4 +105,15 @@ test('account switching still checks revision, account, seats, active file and u
  assert.equal(switchAccount(change,dir),null)
  fs.writeFileSync(join(batch,'outcome.json'),'{}')
  assert.equal(switchAccount(change,dir).account,'developer')
+})
+
+test('32 active repairs occupy the entire confirmed developer quota',t=>{
+ const dir=state(t)
+ assert.equal(switchAccount({id:'developer',rev:0},dir).account,'developer')
+ assert.equal(updateLimit({limit:32,rev:1,confirmQuota:32},dir).limit,32)
+ for(let i=0;i<32;i++)repair(dir,'run-'+i,'launched')
+ assert.equal(activeEmergencyCount(dir),32)
+ assert.equal(updateLimit({limit:16,rev:2},dir),null)
+ assert.equal(updateLimit({limit:32,rev:2},dir).limit,32)
+ assert.equal(switchAccount({id:'original',rev:3},dir),null)
 })

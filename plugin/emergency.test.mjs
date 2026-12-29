@@ -9,6 +9,7 @@ import {createHash} from 'node:crypto'
 import {digest} from './core.mjs'
 import {location} from './isolation.mjs'
 import {readSidecar} from './sidecar.mjs'
+import {retentionMs} from './session-policy.mjs'
 import {listEmergency,sealedIssues,buildEmergencyPrompt,validatePrompt,parseDirty,allowedFile,validateSlotRead,
  inspectEmergency,runEmergency,collectEmergency,reconcileEmergency} from './emergency.mjs'
 
@@ -427,4 +428,57 @@ test('unsealed, released and running containers are rejected with explicit codes
  assert.equal(running.eligible,false)
  assert.equal(running.blocked,'CONTAINER_RUNNING')
  rmSync(fix.state,{recursive:true,force:true})
+})
+
+for(const legacy of [false,true])test('expired recovery is rejected before starting a container, legacy='+legacy,async t=>{
+ const fix=makeState(),{ctx,deps}=fakeBackend(fix)
+ t.after(()=>rmSync(fix.state,{recursive:true,force:true}))
+ const file=join(fix.dir,'task7.final'),record=JSON.parse(fs.readFileSync(file,'utf8'))
+ const sealedAt=1700000000000
+ if(!legacy)record.metrics.sealedAt=sealedAt
+ fs.writeFileSync(file,JSON.stringify(record))
+ fs.utimesSync(file,sealedAt/1000,sealedAt/1000)
+ t.mock.method(Date,'now',()=>sealedAt+retentionMs)
+ await assert.rejects(inspectEmergency(fix.id,'task7',{state:fix.state,deps}),{code:'SESSION_EXPIRED'})
+ await assert.rejects(runEmergency({batch:fix.id,slot:'task7',state:fix.state,deps}),{code:'SESSION_EXPIRED'})
+ assert.equal(ctx.starts,0)
+ assert.equal(ctx.launches.length,0)
+ assert.equal(fs.existsSync(join(fix.state,'emergency')),false)
+})
+
+test('recovery rechecks expiry after the asynchronous plan lookup',async t=>{
+ const fix=makeState(),{ctx,deps}=fakeBackend(fix)
+ t.after(()=>rmSync(fix.state,{recursive:true,force:true}))
+ const file=join(fix.dir,'task7.final'),record=JSON.parse(fs.readFileSync(file,'utf8'))
+ const sealedAt=1700000000000
+ record.metrics.sealedAt=sealedAt
+ fs.writeFileSync(file,JSON.stringify(record))
+ let now=sealedAt+retentionMs-1
+ t.mock.method(Date,'now',()=>now)
+ const load=deps.loadPlan
+ deps.loadPlan=async id=>{const plan=await load(id);now++;return plan}
+ await assert.rejects(runEmergency({batch:fix.id,slot:'task7',state:fix.state,deps}),{code:'SESSION_EXPIRED'})
+ assert.equal(ctx.starts,0)
+ assert.equal(ctx.launches.length,0)
+ assert.equal(fs.existsSync(join(fix.state,'recent-sessions.json')),false)
+})
+
+test('a completed repair renews expiry and an unfinished repair blocks another inspection',async t=>{
+ const fix=makeState(),{ctx,deps}=fakeBackend(fix)
+ t.after(()=>rmSync(fix.state,{recursive:true,force:true}))
+ const file=join(fix.dir,'task7.final'),record=JSON.parse(fs.readFileSync(file,'utf8'))
+ const now=Date.now(),finishedAt=now-1000
+ record.metrics.sealedAt=now-retentionMs
+ fs.writeFileSync(file,JSON.stringify(record))
+ const dir=join(fix.state,'emergency'),runId='e'.repeat(32)
+ fs.mkdirSync(dir)
+ const write=phase=>fs.writeFileSync(join(dir,runId+'.json'),JSON.stringify({batch:fix.id,slot:'task7',phase,finishedAt}))
+ write('done')
+ const inspected=await inspectEmergency(fix.id,'task7',{state:fix.state,deps})
+ assert.equal(inspected.eligible,true)
+ assert.equal(inspected.expiresAt,finishedAt+retentionMs)
+ assert.equal(ctx.starts,1)
+ write('launched')
+ await assert.rejects(inspectEmergency(fix.id,'task7',{state:fix.state,deps}),{code:'EMERGENCY_BUSY'})
+ assert.equal(ctx.starts,1)
 })
