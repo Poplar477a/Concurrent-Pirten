@@ -1,14 +1,14 @@
 # Concurrent-Pirten
 
-[1.0.0-Beta 预发布与下载](https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/1.0.0-Beta) · [Codex 安装指南](codex/README.md) · [问题反馈与功能建议](https://github.com/Poplar477a/Concurrent-Pirten/issues/new/choose)
+[1.0.0-rc1 预发布与下载](https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/1.0.0-rc1) · [Codex 安装指南](codex/README.md) · [问题反馈与功能建议](https://github.com/Poplar477a/Concurrent-Pirten/issues/new/choose)
 
-本项目提供 DSH 原生插件 2.9.7 和独立 Codex 插件 1.3.1。下文介绍 DSH 端的功能、运行边界与开发流程。两个组件的安装方式见[预发布说明](docs/releases/1.0.0-Beta.md)。
+本项目提供 DSH 原生插件 2.9.7 和独立 Codex 插件 1.3.1。下文介绍 DSH 端的功能、运行边界与开发流程。两个组件的安装方式见[预发布说明](docs/releases/1.0.0-rc1.md)。
 
 本项目的原创代码和文档采用 [MIT 许可证](LICENSE)，包括 DSH 和独立 Codex 插件。随附的 Zod 依赖保留[原作者的许可和版权声明](vendor/LICENSE.zod)。
 
-## 本地开发版改进
+## 1.0.0-rc1 改进
 
-[四个版本与安装入口](docs/editions.md) · [2026 年 12 月 29 日改进记录](docs/2026-12-29-web-and-concurrency.md) · [Codex 终端操作](docs/editions/terminal.md) · [会话与双端统一记录](docs/2026-12-29-session-and-parity.md) · [八项问题复核](docs/2026-12-29-eight-issues.md)
+[四个版本与安装入口](docs/editions.md) · [2026 年 12 月 29 日改进记录](docs/2026-12-29-web-and-concurrency.md) · [Codex 终端操作](docs/editions/terminal.md) · [会话与双端统一记录](docs/2026-12-29-session-and-parity.md) · [八项问题复核](docs/2026-12-29-eight-issues.md) · [实际 32 路审查](docs/2026-12-29-review32.md)
 
 Windows、Linux 的 Codex CLI-Web 版均集成终端面板，Linux CLI-CLI 版去除了 Web 组件。DSH 和独立 Codex 各保存最近 128 个不同的工作槽会话 ID。新 Codex Docker 任务从停机封存起保留 6 小时，释放容器时保留索引与批次证据。运行 `sh codex/pirten panel sessions` 可在本机查看 Codex 索引。没有原容器时不能只凭 ID 恢复。
 

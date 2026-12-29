@@ -50,7 +50,18 @@ def manifest(edition):
     return files, executable
 
 
-def build(output):
+def release_version(value):
+    number = r'(?:0|[1-9][0-9]*)'
+    identifier = rf'(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+    pattern = rf'{number}\.{number}\.{number}(?:-{identifier}(?:\.{identifier})*)?'
+    if len(value) > 100 or not re.fullmatch(pattern, value):
+        raise ValueError('release must be a semantic version without build metadata')
+    return value
+
+
+def build(output, *, release=None):
+    if release is not None:
+        release_version(release)
     _, zod = verify_local()
     sums = []
     for edition in EDITIONS:
@@ -59,7 +70,7 @@ def build(output):
         version = json.loads((ROOT/metadata).read_text(encoding='utf8'))['version']
         if not re.fullmatch(r'\d+\.\d+\.\d+', version):
             raise ValueError('invalid version')
-        filename = f'Pirten-{edition}-{version}.zip'
+        filename = f'Pirten-{edition}-{release or version}.zip'
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             for name in files:
@@ -85,4 +96,6 @@ def build(output):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, help='destination directory')
-    build(parser.parse_args().output)
+    parser.add_argument('--release', type=release_version, help='bundle release version for all archive names')
+    args = parser.parse_args()
+    build(args.output, release=args.release)

@@ -599,6 +599,29 @@ def recorded_tests(batch,report,proof=None):
                 **{k:row[k] for k in ("runner","tree","base","image","manifest","testedAt")})}
     except (OSError,TypeError,ValueError,KeyError):return {}
 
+def repair_tip(state,report):
+    key=report['batch']
+    latest=read(state/'latest.json')
+    if latest==key:return
+    check(isinstance(latest,str) and retention.BATCH.fullmatch(latest),'READ_HANDOFF')
+    directory=state/latest
+    tip=read(directory/'status.json')
+    parent=tip.get('parent') or {}
+    slot=parent.get('slot','')
+    check(isinstance(slot,str) and retention.SLOT.fullmatch(slot),'READ_HANDOFF')
+    index=int(slot[4:])-1
+    check(tip.get('batch')==latest and parent.get('emergency') is True and parent.get('batch')==key
+          and parent.get('base')==report['base'] and tip.get('originBatch')==report.get('originBatch',key)
+          and all(tip.get(k)==report.get(k) for k in ('base','mode','image','webAccount','provider','effort'))
+          and not tip.get('applied') and not tip.get('smoke') and 'pendingReview' in tip
+          and len(tip.get('tasks',[]))==1 and index<len(report['tasks'])
+          and tip['tasks'][0].get('state') in ('review','blocked')
+          and all(tip['tasks'][0].get(k)==report['tasks'][index].get(k) for k in ('task','files','acceptance'))
+          and parent.get('callsBefore')==report['tasks'][index].get('calls'),'READ_HANDOFF')
+    _,proof=review_material(directory,tip)
+    check((directory/'read.json').is_file() and read(directory/'read.json')==proof,'READ_HANDOFF')
+
+
 def records(repo,state,args,cfg=None):
     action=args.action
     key=args.batch or (read(state/"latest.json") if (state/"latest.json").exists() else None)
@@ -624,7 +647,8 @@ def records(repo,state,args,cfg=None):
         return report
     notes,proof=review_material(batch,report)
     if action=="emergency":
-        check(args.batch and key==read(state/"latest.json") and args.receipt==proof and read(batch/"read.json")==proof,"READ_HANDOFF")
+        check(args.batch and args.receipt==proof and read(batch/"read.json")==proof,"READ_HANDOFF")
+        repair_tip(state,report)
         check(not report.get('applied') and 'pendingReview' in report and report['mode']==cfg['mode']=='docker', 'REPAIR_NOT_ALLOWED')
         check(report.get('image')==cfg['image'] and report.get('webAccount')==cfg.get('webAccount'), 'REPAIR_SCOPE_CHANGED')
         check(report['base']==head(repo),'BASE_CHANGED')

@@ -90,6 +90,8 @@ expected = sorted(p.as_posix() for p in Path('tests').rglob('test*.py'))
 if sorted(loader.files) != expected:
     raise ValueError('INCOMPLETE_TEST_DISCOVERY')
 r = unittest.TextTestRunner(stream=sys.stderr, resultclass=Result).run(suite)
+if r.shouldStop:
+    raise ValueError('INCOMPLETE_TEST_RUN')
 print(json.dumps(dict(counts=r.counts, testFiles=expected)), file=report)
 report.close()
 sys.exit(1 if r.counts[1] else 0)

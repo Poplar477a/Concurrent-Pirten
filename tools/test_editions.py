@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from build_editions import build, DSH, WINDOWS, LINUX, TERMINAL, EDITIONS, WEB
+from build_editions import build, release_version, DSH, WINDOWS, LINUX, TERMINAL, EDITIONS, WEB
 
 
 class Editions(unittest.TestCase):
@@ -61,6 +61,34 @@ class Editions(unittest.TestCase):
                 for file in WEB:
                     self.assertEqual((folder/'plugin'/file).exists(), name != TERMINAL)
         self.assertFalse(any(self.folders[TERMINAL].rglob('*.html')))
+
+    def test_release_archives(self):
+        release = self.base/'release'
+        release.mkdir()
+        build(release, release='1.0.0-rc1')
+        expected = {f'Pirten-{name}-1.0.0-rc1.zip' for name in EDITIONS}
+        self.assertEqual({item.name for item in release.iterdir()}, expected | {'Pirten-SHA256SUMS.txt'})
+        for line in (release/'Pirten-SHA256SUMS.txt').read_text().splitlines():
+            digest, filename = line.split('  ')
+            self.assertIn(filename, expected)
+            self.assertEqual(hashlib.sha256((release/filename).read_bytes()).hexdigest(), digest)
+            edition = filename.removeprefix('Pirten-').removesuffix('-1.0.0-rc1.zip')
+            original, = self.out.glob(f'Pirten-{edition}-*.zip')
+            self.assertEqual((release/filename).read_bytes(), original.read_bytes())
+        repeated = self.base/'release-repeat'
+        repeated.mkdir()
+        build(repeated, release='1.0.0-rc1')
+        self.assertEqual((release/'Pirten-SHA256SUMS.txt').read_bytes(),
+                         (repeated/'Pirten-SHA256SUMS.txt').read_bytes())
+
+    def test_release_version_validation(self):
+        for version in ('1.0.0', '1.0.0-rc1', '2.1.3-beta.2', '0.0.0-0'):
+            self.assertEqual(release_version(version), version)
+        for version in ('', '../1.0.0', '1.0.0/rc1', '1.0.0\\rc1', '1.0.0\n',
+                        '01.0.0', '1.0.0-01', '1.0.0-', '1.0.0+build', 'x' * 101):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                build(self.base/'invalid-release', release=version)
+        self.assertFalse((self.base/'invalid-release').exists())
 
     @unittest.skipIf(os.name == 'nt', 'Linux launcher')
     def test_linux_launchers(self):

@@ -127,6 +127,18 @@ test('Python traverses nested directories without package markers and keeps fail
     { exit: 1, passed: 1, failed: 1, skipped: 0, testFiles: ['tests/deep/nested/test_bad.py', 'tests/test_top.py'] })
 })
 
+test('Python rejects an explicit stop before a discovered nested failure runs', () => {
+  const stop = 'import unittest\nclass Case(unittest.TestCase):\n def test_ok(self): pass\n def run(self, result):\n  super().run(result)\n  result.stop()\n  return result\n'
+  assert.deepEqual(check({ 'test_a.py': stop, 'z/test_bad.py': pythonTest(true) }, 'python-unittest'),
+    { exit: 1, reason: 'RUNNER_ERROR' })
+})
+
+test('Python rejects a custom suite stopping after a successful case', () => {
+  const stop = 'import unittest\nclass Case(unittest.TestCase):\n def test_ok(self): pass\nclass StopSuite(unittest.TestSuite):\n def run(self, result, debug=False):\n  super().run(result, debug)\n  result.stop()\n  return result\ndef load_tests(loader, tests, pattern):\n return StopSuite([Case("test_ok")])\n'
+  assert.deepEqual(check({ 'test_stop.py': stop }, 'python-unittest'),
+    { exit: 1, reason: 'RUNNER_ERROR' })
+})
+
 test('Python module load_tests runs its suite and package hooks cannot hide child files', () => {
   const files = {
     'pkg/__init__.py': 'import unittest\ndef load_tests(loader, tests, pattern):\n return unittest.TestSuite()\n',

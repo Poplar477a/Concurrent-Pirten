@@ -32,11 +32,11 @@ for object_format in ('sha1', 'sha256'):
             assert result.returncode == status, (result.returncode, value.get('error'))
             return value
         git('init', '-q', '--object-format='+object_format)
-        original = b'value = 1\nbad = True\n'
+        original = b'value = 1\nbad = True\nstop = False\n'
         (repo/'count.py').write_bytes(original)
-        (repo/'tests/deep').mkdir(parents=True)
-        (repo/'tests/test_top.py').write_text('import unittest, count\nclass Top(unittest.TestCase):\n def test_value(self): self.assertEqual(count.value, 2)\n')
-        (repo/'tests/deep/test_nested.py').write_text('import unittest, count\nclass Nested(unittest.TestCase):\n def test_value(self): self.assertFalse(count.bad)\n')
+        (repo/'tests/z').mkdir(parents=True)
+        (repo/'tests/test_a.py').write_text('import unittest, count\nclass Top(unittest.TestCase):\n def test_value(self): self.assertEqual(count.value, 2)\n def run(self, result):\n  super().run(result)\n  if count.stop: result.stop()\n  return result\n')
+        (repo/'tests/z/test_nested.py').write_text('import unittest, count\nclass Nested(unittest.TestCase):\n def test_value(self): self.assertFalse(count.bad)\n')
         git('add', '.')
         git('-c', 'user.name=Pirten', '-c', 'user.email=local@example.invalid', 'commit', '-qm', 'fixture')
         base = git('rev-parse', 'HEAD').decode().strip()
@@ -49,8 +49,8 @@ for object_format in ('sha1', 'sha256'):
         (state/'latest.json').write_text(json.dumps(batch_id))
         body = '\n'.join('## %d. fixture\nchecked' % n for n in range(1, 6))
         (batch/'task1.md').write_text(body)
-        for valid in (False, True):
-            candidate = b'value = 2\nbad = '+(b'False' if valid else b'True')+b'\n'
+        for early_stop, valid in ((True, False), (False, False), (False, True)):
+            candidate = b'value = 2\nbad = '+(b'False' if valid else b'True')+b'\nstop = '+(b'True' if early_stop else b'False')+b'\n'
             (repo/'count.py').write_bytes(candidate)
             diff = git('diff', '--binary')
             (repo/'count.py').write_bytes(original)
@@ -63,14 +63,19 @@ for object_format in ('sha1', 'sha256'):
             receipt = call('handoff')['receipt']
             result = call('--batch', batch_id, '--receipt', receipt, '--verify', 'python-unittest', 'apply', status=0 if valid else 2)
             tests = result['projectTests']
-            assert tests['testFiles'] == ['tests/deep/test_nested.py', 'tests/test_top.py']
+            if early_stop:
+                assert tests['reason'] == 'RUNNER_ERROR' and not result['applied']
+                assert git('write-tree').strip() == index
+                assert not git('status', '--porcelain')
+            else:
+                assert tests['testFiles'] == ['tests/test_a.py', 'tests/z/test_nested.py']
             if valid:
                 assert result['applied'] and tests['passed'] == 2 and not tests['failed']
                 assert git('write-tree').decode().strip() == tests['tree']
                 assert git('show', ':count.py') == candidate
-            else:
+            elif not early_stop:
                 assert not result['applied'] and tests['passed'] == tests['failed'] == 1
                 assert git('write-tree').strip() == index
                 assert not git('status', '--porcelain')
             assert git('rev-parse', 'HEAD').decode().strip() == base
-        print(object_format, 'nested failure blocked apply, corrected candidate staged tested tree, 0 model calls')
+        print(object_format, 'early stop and nested failure blocked apply, corrected candidate staged tested tree, 0 model calls')

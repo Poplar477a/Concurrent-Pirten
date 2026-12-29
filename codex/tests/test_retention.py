@@ -192,3 +192,105 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual((parent['batch'], parent['callsBefore']), (key, 3))
         self.assertEqual([job['files'] for job in plan['tasks']], [['archive.py']])
         self.assertEqual(p.read(batch/'status.json'), report)
+        child_key = 'run-'+'8'*32
+        child_dir = state/child_key
+        child_dir.mkdir()
+        child = dict(report, batch=child_key, originBatch=key, parallel=1, tasks=[task], parent=parent)
+        p.write(child_dir/'status.json', child)
+        p.write(state/'latest.json', child_key)
+        with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+            p.records(self.home, state, args, cfg)
+        p.records(self.home, state, Namespace(action='handoff', batch=child_key))
+        p.records(self.home, state, args, cfg)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(p.read(batch/'status.json'), report)
+        r.save(self.record, dict(self.seal, usedBy=child_key))
+        with self.assertRaisesRegex(ValueError, 'REPAIR_ALREADY_STARTED'):
+            p.records(self.home, state, args, cfg)
+
+
+class RepairTipTest(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.key = 'run-'+'1'*32
+        self.tip = 'run-'+'2'*32
+        self.job = dict(task='review original repository code', files=['review.md'],
+                        acceptance='test evidence and original ownership', calls=9, state='blocked')
+        self.report = dict(batch=self.key, base='a'*40, mode='docker', image='sha256:'+'b'*64,
+                           webAccount='p'+'3'*32, provider='ws', effort='ultra', tasks=[self.job])
+        self.child = dict(self.report, batch=self.tip, originBatch=self.key, smoke=False,
+                          pendingReview=False, tasks=[dict(self.job, calls=12)],
+                          parent=dict(batch=self.key, emergency=True, slot='task1',
+                                      base=self.report['base'], callsBefore=9))
+        self.directory = self.state/self.tip
+        self.directory.mkdir()
+        p.write(self.state/'latest.json', self.tip)
+        self.save_child()
+
+    def save_child(self):
+        p.write(self.directory/'status.json', self.child)
+        _, proof = p.review_material(self.directory, self.child)
+        p.write(self.directory/'read.json', proof)
+
+    def test_current_original_and_reviewed_sibling_are_allowed(self):
+        p.repair_tip(self.state, self.report)
+        for status in ('blocked', 'review'):
+            self.child['tasks'][0]['state'] = status
+            self.save_child()
+            p.repair_tip(self.state, self.report)
+        p.write(self.state/'latest.json', self.key)
+        p.repair_tip(self.state, self.report)
+
+    def test_unrelated_or_changed_scope_cannot_unlock_old_batch(self):
+        for field, value in (('base', 'c'*40), ('mode', 'local'), ('image', 'sha256:'+'c'*64),
+                             ('webAccount', 'p'+'4'*32), ('provider', 'free'), ('effort', 'high'),
+                             ('originBatch', 'run-'+'5'*32), ('batch', self.key), ('applied', True), ('smoke', True)):
+            with self.subTest(field=field):
+                old = dict(self.child)
+                self.child[field] = value
+                self.save_child()
+                with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+                    p.repair_tip(self.state, self.report)
+                self.child = old
+        for field, value in (('batch', 'run-'+'5'*32), ('emergency', False), ('slot', 'task2'),
+                             ('slot', '../task1'), ('base', 'c'*40), ('callsBefore', 8)):
+            with self.subTest(parent=field):
+                old = dict(self.child['parent'])
+                self.child['parent'][field] = value
+                self.save_child()
+                with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+                    p.repair_tip(self.state, self.report)
+                self.child['parent'] = old
+
+    def test_unfinished_or_unread_repair_is_rejected(self):
+        for status in ('running', 'queued', 'held'):
+            self.child['tasks'][0]['state'] = status
+            self.save_child()
+            with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+                p.repair_tip(self.state, self.report)
+        self.child['tasks'][0]['state'] = 'blocked'
+        self.save_child()
+        for content in (None, 'wrong receipt'):
+            receipt = self.directory/'read.json'
+            if content is None:receipt.unlink()
+            else:p.write(receipt, content)
+            with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+                p.repair_tip(self.state, self.report)
+        self.child.pop('pendingReview')
+        self.save_child()
+        with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+            p.repair_tip(self.state, self.report)
+
+    def test_changed_original_job_and_changed_note_are_rejected(self):
+        for field, value in (('task', 'another original assignment'), ('files', ['other.md']),
+                             ('acceptance', 'test something different')):
+            original = self.child['tasks'][0][field]
+            self.child['tasks'][0][field] = value
+            self.save_child()
+            with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+                p.repair_tip(self.state, self.report)
+            self.child['tasks'][0][field] = original
+        self.save_child()
+        (self.directory/'task1.md').write_text('changed handoff', encoding='utf8')
+        with self.assertRaisesRegex(ValueError, 'READ_HANDOFF'):
+            p.repair_tip(self.state, self.report)
