@@ -223,13 +223,13 @@ function dockerShell(script,input,{timeout=30000,pids=64}={}){
 }
 const quote=value=>`'${value.replaceAll("'",`'\\''`)}'`
 const shellFile=(path,lines)=>`printf '%s\\n' ${lines.map(quote).join(' ')} >${quote(path)}`
-function slotFixture(kind){
+function slotFixture(kind,script){
   const lines=['#!/bin/sh']
   if(kind==='success')lines.push('mkdir -p "$CODEX_HOME/sessions"',`echo '{"type":"token_usage_record","payload":{"usage":{"input_tokens":120}}}' >"$CODEX_HOME/sessions/test.jsonl"`)
   lines.push(kind==='failure'?'exit 7':'exit 0')
   return [
     'set -eu',
-    'cat >/tmp/slot-under-test',
+    'printf %s '+quote(Buffer.from(script).toString('base64'))+' | base64 -d >/tmp/slot-under-test',
     'sh -n /tmp/slot-under-test',
     'home=/root/offline-home',
     'work=/workspace-wt/p0123456789abcde/check',
@@ -280,7 +280,8 @@ function slotFixture(kind){
 for(const kind of ['preflight','mismatch','success','missing','failure'])test(`slot.sh ${kind} always records its true exit code`,async()=>{
   // prepare.py normalizes newlines before handing this script to the container.
   const script=fs.readFileSync(new URL('./slot.sh',import.meta.url),'utf8').replaceAll('\r\n','\n')
-  await dockerShell(slotFixture(kind),script)
+  // Keep the embedded Python and shell files out of Windows' command-line limit.
+  await dockerShell('cat >/tmp/fixture.sh && sh -e /tmp/fixture.sh',slotFixture(kind,script))
 }, {timeout:45000})
 
 test('budget and tool evidence are required before second review or archive',()=>{

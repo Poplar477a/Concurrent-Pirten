@@ -41,7 +41,10 @@ export function importTestProfile({script,name,limit,rev,storage=process.platfor
  const expiresAt=storage==='temporary'?Date.now()+21600000:0
  const undo=windows?saveWindows(state,{account:id,provider,key,actor}):storage==='permanent'?savePermanent(state,{account:id,provider,key,actor}):saveLinux(run,id,provider,key,actor)
  try{
-   if(!registerAccount({id,name:name.trim(),provider,limit,confirmed:limit,storage,expiresAt},rev,state))throw Error('not saved')
+   // A direct Linux vault import never created a kernel key. Older accounts
+   // and accounts converted from temporary storage still need a keyring check.
+   const origin=!windows&&storage==='permanent'?{vaultOnly:true}:{}
+   if(!registerAccount({id,name:name.trim(),provider,limit,confirmed:limit,storage,expiresAt,...origin},rev,state))throw Error('not saved')
    return {id,temporary:storage==='temporary',storage,expiresAt}
  }catch(error){
    try{undo()}catch{}
@@ -66,11 +69,15 @@ export function eraseCodexCredential(state,account,run=keyctl){
    try{unlinkSync(join(state,account.id+'.dpapi'))}catch(error){if(error.code!=='ENOENT')throw error}
    return
  }
+ if(account.storage!=='permanent'||account.vaultOnly!==true){
+   try{
+     const serial=run(['search','@u','user','pirten-codex:'+account.id])
+     if(!/^[1-9][0-9]*$/.test(serial))throw Error('keyring unavailable')
+     run(['invalidate',serial])
+   }catch(error){if(!error.missing)throw error}
+ }
+ // Keep the permanent copy usable if the keyring could not be reached.
  if(account.storage==='permanent')removePermanent(state,account.id)
- let serial
- try{serial=run(['search','@u','user','pirten-codex:'+account.id])}catch(error){if(error.missing)return;throw error}
- if(!/^[1-9][0-9]*$/.test(serial))throw Error('keyring unavailable')
- run(['invalidate',serial])
 }
 function saveLinux(run,id,provider,key,actor){
  // A systemd service with a private session must possess the key before changing permissions.

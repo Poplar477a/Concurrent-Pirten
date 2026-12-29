@@ -1,4 +1,4 @@
-# Pirten 0.1.0 · Linux 版 Codex CLI
+# Pirten 0.1.1 · Linux 版 Codex CLI
 
 **Codex 插件 1.3.1** · 纯终端版，适合没有浏览器的主机。包内不含网页和 HTTP 服务。
 
@@ -18,7 +18,7 @@
 ./codex/pirten panel
 ~~~
 
-缺少执行权限时可用 `sh codex/install.sh` 和 `sh codex/pirten panel`。源码开发版可在导入命令末尾选择 temporary 或 permanent。临时凭据最长 6 小时，重启可能提前失效，永久凭据在本机加密保存至主动删除。
+缺少执行权限时可用 `sh codex/install.sh` 和 `sh codex/pirten panel`。可在导入命令末尾选择 temporary 或 permanent。临时凭据最长 6 小时，重启可能提前失效，永久凭据在本机加密保存至主动删除。
 
 ## 卸载
 

@@ -19,11 +19,5 @@
 | 在终端切换账号、看队列和交接 | [终端命令](editions/terminal.md) |
 | 找回中断的工作槽、检查封存期限 | [会话恢复](session-retention.md) |
 | 修改源码、同步脚本、运行测试或打包 | [开发指南](development.md) |
-
-## 本地核查记录
-
-[2026 年 12 月 29 日 32 路模块核查](reviews/2026-12-29-local32.md)
-
-[源码开发版错误与重试](retries.md)
-
-[导出受阻工作区](workspace-export.md)
+| 查看失败原因和重试次数 | [错误与重试](retries.md) |
+| 导出受阻或短会话的文件 | [导出工作区](workspace-export.md) |

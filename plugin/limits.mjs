@@ -21,8 +21,9 @@ export function profiles(dir=root){
     a.expiresAt!==undefined&&(!Number.isSafeInteger(a.expiresAt)||a.expiresAt<0)||
     a.storage==='temporary'&&!(a.expiresAt>0)||a.storage==='permanent'&&a.expiresAt!==0)throw Error('invalid policy')
  }
- return {account,rev:item.rev,accounts:accounts.map(({id,name,provider,limit,confirmed,storage,expiresAt})=>
-  ({id,name,provider,limit,confirmed,...(storage?{storage,expiresAt}:{})}))}
+ return {account,rev:item.rev,accounts:accounts.map(({id,name,provider,limit,confirmed,storage,expiresAt,vaultOnly})=>
+  ({id,name,provider,limit,confirmed,...(storage?{storage,expiresAt}:{}),
+    ...(storage==='permanent'&&vaultOnly===true?{vaultOnly:true}:{})}))}
 }
 export function policy(dir=root){
  const {account,rev,accounts}=profiles(dir)

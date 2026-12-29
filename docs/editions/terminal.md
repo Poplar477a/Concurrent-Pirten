@@ -12,7 +12,7 @@
 | 查看第 1 批及其第 7 槽 | `batch 1`、`task 1 7`、`handoff 1 7` |
 | 查看本机最近 128 个会话 ID | `sessions` |
 
-**首次导入**　输入 `import`，按提示选择官方 `.sh` 文件、填写备注和实际额度。脚本只按文本读取，最大 128 KiB，请存放在仓库外。用 `accounts` 核对序号后再 `switch`。导入和切换都不会派发任务。源码开发版可选择 temporary 或 permanent，详见[账号保留与删除](../accounts.md)。
+**首次导入**　输入 `import`，按提示选择官方 `.sh` 文件、填写备注和实际额度。脚本只按文本读取，最大 128 KiB，请存放在仓库外。用 `accounts` 核对序号后再 `switch`。导入和切换都不会派发任务。可选择 temporary 或 permanent，详见[账号保留与删除](../accounts.md)。
 
 **从命令行调用**　把子命令接在 `panel` 后，例如 `./codex/pirten panel show`。非交互写操作需在末尾加 `--confirm`。持续监控用 `panel watch`，每两秒刷新一次，按 Ctrl+C 退出。账号和批次序号从 1 开始，操作前先刷新。
 
@@ -51,4 +51,4 @@ image=$(docker image inspect --format '{{.Id}}' pirten-codex:1)
 - Docker 工作槽停机后封存 6 小时。有 Docker 权限的用户可读取其中的源码和对话。到期后保留索引和批次证据，仅凭 ID 无法恢复容器。
 - 遇到上游凭据拒绝，先核查内容，避免重复发送相同历史。工作槽的格式筛查可能漏报，勿把凭据写入计划、对话和 Git。
 
-源码开发版支持 panel export <批次序号> <槽位序号> --confirm，导出受阻现场并显示归档摘要。归档可能含项目敏感数据，默认排除账号、原始对话和运行配置。
+使用 `panel export <批次序号> <槽位序号> --confirm` 导出受阻现场并显示归档摘要。归档可能含项目敏感数据，默认排除账号、原始对话和运行配置。

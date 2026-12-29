@@ -5,7 +5,7 @@
 <p align="center"><strong>并行开发，逐项审阅。</strong> 每个工作槽独立运行，交回补丁、测试结果和调用记录。</p>
 
 <p align="center">
-  <a href="https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/0.1.0"><strong>下载 0.1.0 正式版</strong></a>　·　
+  <a href="https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/0.1.1"><strong>下载 0.1.1 正式版</strong></a>　·　
   <a href="docs/editions.md">安装与升级</a>　·　
   <a href="docs/README.md">使用文档</a>　·　
   <a href="docs/troubleshooting.md">常见问题</a>　·　
@@ -22,7 +22,7 @@
 | Linux | Codex CLI | 仅终端 | [CLI-CLI](docs/editions/Linux-Codex-CLI-CLI.md) |
 
 > [!TIP]
-> 下载后先[核对 SHA-256](docs/editions.md#核对文件)，再解压到新目录。使用 Codex 时请保留解压目录。
+> 下载后先[核对 SHA-256](docs/editions.md#核对文件)，再解压到新目录。使用 Codex 时请保留解压目录。[卸载说明](docs/editions.md#卸载)
 
 ## 第一次使用
 

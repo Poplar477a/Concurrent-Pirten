@@ -623,11 +623,12 @@ class WebAccount(unittest.TestCase):
             p.environment(False,None,'ws',self.account)
 
     def test_temporary_expiry_is_checked_before_loading_credentials(self):
-        self.select('ws')
-        doc=p.read(self.path)
-        doc['accounts'][0].update(storage='temporary',expiresAt=1)
+        doc=dict(account=self.account,accounts=[dict(id=self.account,provider='ws',limit=1,
+                 confirmed=1,storage='temporary',expiresAt=1)])
         p.write(self.path,doc)
-        self.cmd.reset_mock()
+        if sys.platform=='win32':
+            self.enterContext(patch('web_vault.present',side_effect=AssertionError('unexpected vault check')))
+            self.enterContext(patch('web_vault.load',side_effect=AssertionError('unexpected vault read')))
         with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_EXPIRED'):p.web_profile(self.cfg)
         with self.assertRaisesRegex(ValueError,'WEB_ACCOUNT_EXPIRED'):
             p.environment(False,None,'ws',self.account)

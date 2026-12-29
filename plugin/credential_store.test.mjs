@@ -77,7 +77,8 @@ test('permanent imports register retention metadata and deletion removes only th
  assert.equal(loadPermanent(root,result.id,'free').key,key)
  const rev=profiles(root).rev
  assert.equal(switchAccount({id:result.id,rev},root).account,result.id)
- const deleted=removeAccount({id:result.id,rev:rev+1,confirm:true},root,()=>true,a=>eraseCodexCredential(root,a))
+ const deleted=removeAccount({id:result.id,rev:rev+1,confirm:true},root,()=>true,
+   a=>eraseCodexCredential(root,a,()=>assert.fail('direct import has no kernel key')))
  assert.equal(deleted.deleted,true);assert.equal(deleted.account,'original')
  assert.ok(!fs.existsSync(join(root,result.id+'.vault')))
  assert.ok(fs.existsSync(join(root,'vault.key')))
@@ -114,6 +115,8 @@ test('promotion keeps account identity and deletion removes both permanent ciphe
  const current=profiles(root).accounts.find(a=>a.id===item.id)
  assert.equal(current.storage,'permanent');assert.equal(current.expiresAt,0)
  assert.equal(loadPermanent(root,item.id,'ws').key,key)
+ assert.throws(()=>eraseCodexCredential(root,current,()=>{throw Error('keyring unavailable')}),/keyring unavailable/)
+ assert.ok(fs.existsSync(join(root,item.id+'.vault')))
  eraseCodexCredential(root,current,run)
  assert.ok(calls.some(x=>x[0]==='invalidate'))
  assert.ok(!fs.existsSync(join(root,item.id+'.vault')))

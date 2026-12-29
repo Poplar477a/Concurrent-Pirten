@@ -1,4 +1,4 @@
-# Pirten 0.1.0 · Windows 版 Codex CLI
+# Pirten 0.1.1 · Windows 版 Codex CLI
 
 **Codex 插件 1.3.1** · 终端与网页面板。
 
