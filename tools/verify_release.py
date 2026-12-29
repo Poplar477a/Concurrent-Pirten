@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 from zipfile import ZipFile
 
 from build_editions import DSH, WINDOWS, LINUX, TERMINAL, EDITIONS, release_version
@@ -144,16 +145,47 @@ def main():
         def install_codex(edition):
             if edition==WINDOWS:
                 require(bool(pwsh),'POWERSHELL_UNAVAILABLE')
-                run(edition,pwsh,'-NoProfile','-NonInteractive','-File','codex/install.ps1',timeout=90)
-            else:run(edition,'./codex/install.sh',timeout=90)
+                command=[pwsh,'-NoProfile','-NonInteractive','-File','codex/install.ps1']
+                uninstall='-Uninstall'
+            else:
+                command=['./codex/install.sh']
+                uninstall='--uninstall'
             home=Path(envs[edition]['CODEX_HOME'])
+            config=home/'config.toml'
+            config.write_text('[plugins."other@fixture"]\nenabled = false\n')
+            state=home.parent/'.pirten-codex'
+            state.mkdir(exist_ok=True)
+            (state/'keep').write_text('user data')
+            run(edition,*command,timeout=90)
             source=folders[edition]/'codex/plugins/pirten'
             version=json.loads((source/'.codex-plugin/plugin.json').read_text())['version']
             cache=home/'plugins/cache/pirten-local/pirten'/version
             source_files={str(path.relative_to(source)):path.read_bytes() for path in source.rglob('*') if path.is_file()}
             cached_files={str(path.relative_to(cache)):path.read_bytes() for path in cache.rglob('*') if path.is_file()}
             require(source_files==cached_files,'PLUGIN_CACHE_DRIFT')
-            return dict(version=version,files=len(cached_files),sourceMatches=True)
+            def check_removed():
+                run(edition,*command,uninstall,timeout=90)
+                cfg=tomllib.loads(config.read_text(encoding='utf-8-sig'))
+                require('pirten@pirten-local' not in cfg.get('plugins',{}),'PLUGIN_STILL_REGISTERED')
+                require('pirten-local' not in cfg.get('marketplaces',{}),'MARKETPLACE_STILL_REGISTERED')
+                require(not cache.exists(),'PLUGIN_CACHE_REMAINS')
+                require(cfg['plugins']['other@fixture']==dict(enabled=False) and
+                        (state/'keep').read_text()=='user data','UNRELATED_DATA_CHANGED')
+            check_removed()
+            check_removed()
+            run(edition,*command,timeout=90)
+            require((cache/'.codex-plugin/plugin.json').is_file(),'PLUGIN_REINSTALL')
+            # Simulate another plugin using the same marketplace after an upgrade.
+            with config.open('a',encoding='utf8') as stream:
+                stream.write('\n[plugins."other@pirten-local"]\nenabled = false\n')
+            run(edition,*command,uninstall,timeout=90)
+            cfg=tomllib.loads(config.read_text(encoding='utf-8-sig'))
+            require('pirten-local' in cfg.get('marketplaces',{}) and
+                    cfg['plugins']['other@pirten-local']==dict(enabled=False) and
+                    'pirten@pirten-local' not in cfg['plugins'] and not cache.exists(),
+                    'SHARED_MARKETPLACE_CHANGED')
+            return dict(version=version,files=len(cached_files),sourceMatches=True,
+                        uninstall=True,reinstall=True,sharedMarketplacePreserved=True)
 
         def install_dsh():
             edition=DSH
@@ -163,7 +195,9 @@ def main():
             profile.mkdir(parents=True)
             original='# Disposable DSH profile\n- insert:\n    - id: local-fixture\n      name: local-fixture\n'
             (profile/'cordis.patch.yml').write_text(original)
-            (profile/'package.json').write_text(json.dumps(dict(dependencies={},dsh=dict(profile=dict(bundles=[])))))
+            manifest=profile/'package.json'
+            package=dict(dependencies={'local-fixture':'1.0.0'},dsh=dict(profile=dict(bundles=['local-fixture'])))
+            manifest.write_text(json.dumps(package))
             # On Linux only, adapt the Windows command name to the actual Node
             # executable. This verifies the installer logic, not Windows itself.
             if os.name!='nt':
@@ -172,16 +206,29 @@ def main():
                 (binpath/'node.exe').symlink_to(shutil.which('node'))
                 envs[edition]['PATH']=str(binpath)+os.pathsep+envs[edition]['PATH']
             command=[pwsh,'-NoProfile','-NonInteractive','-File','plugin/install.ps1']
-            run(edition,*command)
             dest=home/'.dsh/plugins/dsh-pirten-native'
+            module='dsh-pirten-workspaces-v297'
+            modules=profile/'node_modules'/module
+            def check_removed(expected):
+                run(edition,*command,'-Uninstall')
+                require((profile/'cordis.patch.yml').read_text().strip()==expected.strip(),'DSH_UNINSTALL')
+                require(json.loads(manifest.read_bytes())==package,'DSH_DEPENDENCY_OR_BUNDLE_REMAINS')
+                require(not dest.exists() and not modules.exists(),'DSH_FILES_REMAIN')
+            run(edition,*command)
             require((dest/'native.mjs').is_file(),'DSH_NATIVE_MISSING')
             require((dest/'node_modules/zod/package.json').is_file(),'DSH_ZOD_MISSING')
+            installed=json.loads(manifest.read_bytes())
+            require(installed['dependencies'][module]=='file:../../plugins/dsh-pirten-native'
+                    and (modules/'native.mjs').is_file(),'DSH_MODULE_MISSING')
+            installed['dsh']['profile']['bundles'].append(module)
+            manifest.write_text(json.dumps(installed))
+            (dest/'active.json').write_text('{}')
             config=(profile/'cordis.patch.yml').read_text()
             require(config.count('# BEGIN dsh-pirten managed')==1,'DSH_REGISTRATION')
             run(edition,*command)
             require((profile/'cordis.patch.yml').read_text()==config,'DSH_INSTALL_NOT_IDEMPOTENT')
-            run(edition,*command,'-Uninstall')
-            require((profile/'cordis.patch.yml').read_text().strip()==original.strip(),'DSH_UNINSTALL')
+            check_removed(original)
+            check_removed(original)
             # DSH also ships a fresh profile containing an empty YAML sequence.
             empty='# Disposable empty profile\n[]\n'
             (profile/'cordis.patch.yml').write_text(empty)
@@ -190,8 +237,16 @@ def main():
             require('[]' not in clean.splitlines() and clean.count('id: preset-pirten-review')==1,'DSH_EMPTY_PROFILE')
             run(edition,*command)
             require((profile/'cordis.patch.yml').read_text()==clean,'DSH_EMPTY_UPDATE')
+            check_removed(empty)
+            dest.mkdir()
+            (dest/'native.mjs').write_text('user file')
             run(edition,*command,'-Uninstall')
-            require((profile/'cordis.patch.yml').read_text().strip()==empty.strip(),'DSH_EMPTY_UNINSTALL')
+            require((dest/'native.mjs').read_text()=='user file','DSH_UNMANAGED_REMOVED')
+            (dest/'.managed').touch()
+            (dest/'user.txt').write_text('keep')
+            run(edition,*command,'-Uninstall')
+            require(not (dest/'native.mjs').exists() and (dest/'user.txt').read_text()=='keep',
+                    'DSH_USER_FILE_REMOVED')
             return 'install/update/uninstall with existing and empty disposable profiles on '+platform.system()
 
         def web(edition):

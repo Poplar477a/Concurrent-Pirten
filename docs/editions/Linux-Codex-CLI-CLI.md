@@ -19,3 +19,13 @@
 ~~~
 
 缺少执行权限时可用 `sh codex/install.sh` 和 `sh codex/pirten panel`。源码开发版可在导入命令末尾选择 temporary 或 permanent。临时凭据最长 6 小时，重启可能提前失效，永久凭据在本机加密保存至主动删除。
+
+## 卸载
+
+等任务结束并关闭面板。在解压根目录运行以下命令，然后重开 Codex 会话。
+
+~~~sh
+sh codex/install.sh --uninstall
+~~~
+
+卸载会移除插件注册和缓存。仅在确认 `pirten-local` 是 Pirten 独占的本地市场时，才一并移除市场。解压目录、账号和任务数据会保留。

@@ -28,7 +28,7 @@ def manifest(edition):
     executable = []
     if edition == DSH:
         installer = (ROOT/'plugin/install.ps1').read_text(encoding='utf8')
-        group = re.search(r'foreach\(\$name in ([^)]+)\)\{', installer)[1]
+        group = re.search(r'\$runtimeFiles=@\(([^)]+)\)', installer)[1]
         runtime = re.findall(r"'([^']+)'", group)
         if not {'native.mjs', 'dashboard.mjs', 'package.json', 'worker-SKILL.md'} <= set(runtime):
             raise ValueError('DSH copy list missing runtime files')
@@ -39,7 +39,7 @@ def manifest(edition):
         if edition != TERMINAL:
             files.extend('plugin/' + name for name in WEB)
         files.extend('codex/plugins/pirten/' + name for name in PLUGIN)
-        files += ['codex/.agents/plugins/marketplace.json', 'codex/.dockerignore', 'codex/Dockerfile',
+        files += ['codex/.agents/plugins/marketplace.json', 'codex/uninstall.py', 'codex/.dockerignore', 'codex/Dockerfile',
                   'codex/examples/plan.json']
         if edition == WINDOWS:
             files += ['codex/install.ps1', 'codex/pirten.ps1', 'codex/plugins/pirten/scripts/web_vault.py']

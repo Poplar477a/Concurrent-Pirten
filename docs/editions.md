@@ -32,3 +32,13 @@ sha256sum Pirten-Linux-Codex-CLI-Web-0.1.0.zip
 3. 重开宿主会话，核对当前账号、并发上限和项目配置。Windows 首次安装请先看[常见问题](troubleshooting.md#windows)。
 
 发行版 0.1.0 包含 DSH 插件 2.9.7 和 Codex 插件 1.3.1。升级后，已有容器按[原封存期限](session-retention.md)保留。
+
+## 卸载
+
+等任务结束并关闭宿主与面板，在本版解压根目录执行对应命令。可重复运行。账号、任务记录和容器会保留。
+
+| 宿主 | 命令 |
+| --- | --- |
+| Windows · DSH | `.\plugin\install.ps1 -Uninstall` |
+| Windows · Codex | `.\codex\install.ps1 -Uninstall` |
+| Linux · Codex | `sh codex/install.sh --uninstall` |

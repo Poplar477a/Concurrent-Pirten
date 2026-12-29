@@ -32,7 +32,7 @@ test('installer migrates the legacy registration before rejecting unmanaged plug
 
 test('installer copy list closes every local import of runtime modules',()=>{
  const installer=read('install.ps1')
- const block=installer.match(/foreach\(\$name in ([^)]*)\)\{/)
+ const block=installer.match(/\$runtimeFiles=@\(([^)]+)\)/)
  assert(block,'copy list not found')
  const copied=new Set(Array.from(block[1].matchAll(/'([^']+)'/g),match=>match[1]))
  for(const required of ['emergency.mjs','emergency-run.ps1','dashboard.mjs','dashboard.html','view.js','remedy.mjs','coordinator.mjs','budget.py','worker-AGENTS.md','error-view.mjs','workspace-export.mjs','workspace_export.py'])assert(copied.has(required),required)
