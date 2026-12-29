@@ -2,6 +2,8 @@
 
 面向 Windows 的独立 Codex 插件。Codex 主会话理解需求、拆分任务、排障、审阅交接和回收补丁。执行端使用独立 codex exec，禁用子代理。无需额外编排服务。插件由技能触发，不会全局拦截其他 Codex 会话，也不包含 Web 面板和账户导入功能。目录遵循 [OpenAI 插件打包说明](https://developers.openai.com/plugins/build/plugins)。
 
+本插件采用 [MIT 许可证](plugins/pirten/LICENSE)。
+
 ## 新对话从这里开始
 
 首次使用请在会话中选用 Pirten 技能。主会话先读 [新对话初始化指南](plugins/pirten/skills/pirten/START.md)。直接说明业务目标、项目来源和授权范围即可。

@@ -45,7 +45,7 @@ if(!$Uninstall){
  if((Test-Path -LiteralPath $modules) -and !(Test-Path -LiteralPath "$modules/.managed")){throw 'Unmanaged module'}
  New-Item -ItemType Directory -Path $modules -Force|Out-Null
  New-Item -ItemType File -Path "$modules/.managed" -Force|Out-Null
- foreach($name in 'native.mjs','remedy.mjs','emergency.mjs','retention.mjs','retention-store.py','sidecar.mjs','emergency-run.ps1','transport.mjs','safety.mjs','zone.py','combine.py','coordinator.mjs','state.mjs','draft.mjs','recovery.mjs','rust-acceptance.mjs','baseline.mjs','baseline.py','continuity.mjs','handoff.mjs','verification.mjs','mediation.mjs','project-inspect.py','lifecycle.mjs','selfcheck.mjs','inherit.mjs','inherit.py','unstarted.mjs','stress.mjs','accounts.mjs','protect-profile.ps1','source-sync.mjs','source-sync.py','public_source.py','source-job.mjs','intent.mjs','ramp.mjs','parallel-intent.mjs','acceptance.mjs','supervision.mjs','bindings.mjs','toolchain.mjs','instructions.mjs','guard.mjs','dispatch-rules.md','core.mjs','worker.mjs','limits.mjs','isolation.mjs','isolated-run.ps1','slot.sh','budget.py','prepare.py','worker-AGENTS.md','worker-SKILL.md','second-pass.py','probe.py','session_metrics.py','package.json','dashboard.mjs','dashboard.html','view.js','open-dashboard.ps1'){
+ foreach($name in 'native.mjs','remedy.mjs','emergency.mjs','retention.mjs','retention-store.py','sidecar.mjs','emergency-run.ps1','transport.mjs','safety.mjs','zone.py','combine.py','coordinator.mjs','state.mjs','draft.mjs','recovery.mjs','rust-acceptance.mjs','baseline.mjs','baseline.py','continuity.mjs','handoff.mjs','verification.mjs','mediation.mjs','project-inspect.py','lifecycle.mjs','selfcheck.mjs','inherit.mjs','inherit.py','unstarted.mjs','stress.mjs','accounts.mjs','protect-profile.ps1','source-sync.mjs','source-sync.py','public_source.py','source-job.mjs','intent.mjs','ramp.mjs','parallel-intent.mjs','acceptance.mjs','supervision.mjs','bindings.mjs','toolchain.mjs','instructions.mjs','guard.mjs','dispatch-rules.md','core.mjs','worker.mjs','limits.mjs','isolation.mjs','isolated-run.ps1','slot.sh','budget.py','prepare.py','worker-AGENTS.md','worker-SKILL.md','second-pass.py','probe.py','session_metrics.py','LICENSE','package.json','dashboard.mjs','dashboard.html','view.js','open-dashboard.ps1'){
    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $dest -Force
  }
  $lib=Join-Path $dest 'node_modules'
@@ -53,7 +53,7 @@ if(!$Uninstall){
  if(!(Test-Path -LiteralPath "$lib/zod")){
    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'node_modules/zod') -Destination "$lib/zod" -Recurse
  }
- foreach($name in 'package.json','native.mjs','supervision.mjs','bindings.mjs','parallel-intent.mjs','guard.mjs','safety.mjs'){Copy-Item -LiteralPath "$dest/$name" -Destination $modules -Force}
+ foreach($name in 'package.json','LICENSE','native.mjs','supervision.mjs','bindings.mjs','parallel-intent.mjs','guard.mjs','safety.mjs'){Copy-Item -LiteralPath "$dest/$name" -Destination $modules -Force}
  $patch=$patch.TrimEnd()+[Environment]::NewLine+$preset
  [IO.File]::WriteAllText("$dest/cordis.patch.yml",$patch)
  Copy-Item -LiteralPath "$dest/cordis.patch.yml" -Destination $modules -Force

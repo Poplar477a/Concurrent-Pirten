@@ -2,6 +2,7 @@
   "name": "dsh-pirten-workspaces-v297",
   "version": "2.9.7",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.5"
