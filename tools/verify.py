@@ -87,7 +87,23 @@ def verify_branches(items):
             requested[r['branch'],r['path']] = r
     refs = {branch:resolve_ref(branch) for branch in {b for b,_ in requested} if branch!='baseline'}
     require(set(refs) == {'archive/legacy','reference/platform','fixtures/telemetry'}, 'branch list')
-    refs['baseline'] = '1cbb69341d7836e305a785070c83f54c41ee3c37'
+    # The original archive and GitHub use different Git object formats.
+    # File digests in the audit manifests remain identical in both repositories.
+    object_format = git('rev-parse', '--show-object-format').decode().strip()
+    identities = {
+        'sha1': (
+            '1cbb69341d7836e305a785070c83f54c41ee3c37',
+            '7fa39f3e4f9ffd3206334d6cf0b45ab664b91432',
+            'b5d48cc1a99c93eb815364629a82b49f84f4de23',
+        ),
+        'sha256': (
+            '34c0944756a5a277769432298f33a22cd41f206d6a49f5cbd9be47d444490edc',
+            'd283a2ade4d2fe80f9010aa3501998c88e5d9f9e578c7673ac1c186c1109e275',
+            'f3bc681248abacf46f2e09aaaef3706a8ce603affb2a86ce0fec4e92c4eced65',
+        ),
+    }
+    require(object_format in identities, 'unsupported Git object format')
+    refs['baseline'], base_tree, telemetry_tree = identities[object_format]
     specs = [refs[branch]+':'+path for branch,path in requested]
     raw = git('cat-file','--batch',data=('\n'.join(specs)+'\n').encode())
     pos = 0
@@ -100,8 +116,8 @@ def verify_branches(items):
         require(digest(raw[pos:pos+size])==row['sha256'],row['path'])
         pos += size+1
     require(pos==len(raw), 'git batch')
-    for branch,tree in [('fixtures/telemetry-base','7fa39f3e4f9ffd3206334d6cf0b45ab664b91432'),
-                        ('fixtures/telemetry','b5d48cc1a99c93eb815364629a82b49f84f4de23')]:
+    for branch,tree in [('fixtures/telemetry-base', base_tree),
+                        ('fixtures/telemetry', telemetry_tree)]:
         require(git('rev-parse',resolve_ref(branch)+'^{tree}').decode().strip()==tree,branch)
     print('All 769 r2 paths and both original telemetry trees verified.')
 
