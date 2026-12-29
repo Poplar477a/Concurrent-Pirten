@@ -22,6 +22,12 @@ function hold(dir,id,until,contents=''){
  return path
 }
 
+test('fresh installations have no manual pause and reads do not create state',t=>{
+ const dir=join(state(t),'not-created','pirten')
+ assert.equal(operatorPause(dir,account),0)
+ assert.equal(fs.existsSync(dir),false)
+})
+
 test('returns only a live ordinary manual marker and expires at the boundary',t=>{
  const dir=state(t),now=Date.now()
  hold(dir,account,now-1,marker)

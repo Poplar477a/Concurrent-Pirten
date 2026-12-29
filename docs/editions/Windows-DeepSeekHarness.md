@@ -1,24 +1,38 @@
-# Pirten · Windows DeepSeekHarness 2.9.7
+# Pirten RC2 · Windows DeepSeekHarness
 
-1.0.0-rc1 预发布。DSH 组件版本为 2.9.7。完整解压，保留 plugin 内的模板和离线 Zod 依赖。需要已初始化的 DeepSeek Harness 桌面配置、PowerShell 7、Node.js 22.5 以上、Git、Python 和原生插件要求的 Docker 隔离仓与预置镜像。具体镜像摘要见 plugin/isolation.mjs。压缩包不含宿主、账号和镜像。
+整包 1.0.0-rc2，DSH 组件 2.9.7。原生 DSH 插件和 Web 面板，包含离线 Zod。
 
-1. 关闭 DSH，在解压根目录用 PowerShell 7 运行下列安装命令。安装器会备份当前用户的配置，并在托管配置中停用 DSH 自带的子代理工具。
-2. 重启 DSH，使用 Pirten 预设。按 plugin/SKILL.md 检查工作区和当前账号。打开面板可查看调用、暂停、交接和封存槽位。
-3. 需要卸载时运行下方最后一条命令。卸载会移除托管注册，保留用户数据。
+## 安装前准备
+
+需要已初始化的 DeepSeekHarness 桌面配置、PowerShell 7、Node.js 22.5 以上、Git、Python、本地 Docker 以及原生插件的隔离仓与预置镜像。具体固定镜像见 plugin/isolation.mjs。安装器不创建账号、宿主配置或镜像。
+
+## 安装与打开面板
+
+关闭 DSH，完整解压后在包根目录用 PowerShell 7 运行。
 
 ~~~powershell
 .\plugin\install.ps1
 .\plugin\open-dashboard.ps1
-# 仅卸载时执行
-# .\plugin\install.ps1 -Uninstall
 ~~~
 
-原生面板与独立 Codex Web 都使用本机 18732 端口，请分开启动。两端的账号和状态各自独立。
+安装器备份并更新当前用户的桌面配置。重启 DSH，选择 Pirten 预设，先按 plugin/SKILL.md 核对工作区与账号。面板监听 http://127.0.0.1:18732/，与独立 Codex 面板不能同时占用同一端口。
 
-## 会话 ID
+只在需要卸载注册时运行以下命令，用户数据继续保留。
 
-DSH 在收槽核验和同一会话补发时，向 `~/.dsh/state/pirten/recent-sessions.json` 登记工作槽会话 ID。相同 ID 置顶，最多保留最近 128 个。原生槽位封存 6 小时，释放容器后保留索引。旧对话如果已删除且未记录 ID，不能从调用数还原。
+~~~powershell
+.\plugin\install.ps1 -Uninstall
+~~~
 
-## 验证范围
+## RC2 升级与安全边界
 
-本包不含账号凭据、会话索引、宿主应用或 Docker 镜像。既有开发验证达到 8 路，本次只读代码审查确认 32 个实际容器同时运行，32 槽均产生模型调用。27 槽待审、5 槽受阻，不能视为整批审查通过。当前 Linux 开发机的 Docker 网桥仍有 DNS 超时，缺少部分 cgroup 限额能力。请在目标机检查网络、资源限制和可用磁盘。Windows 原生 DSH 和 DPAPI 尚未完成目标机验证。
+RC2 纳入隔离工作槽的敏感工具结果提前拦截与上游拒绝诊断。钩子仅安装到新建工作槽，不修改主指挥会话。格式检查可能误报或漏报，未覆盖所有出站内容。旧封存槽保持原规则。
+
+内部组件号与 RC1 相同。升级时完整解压到新目录，等旧批次结束后重新运行安装器，再重开宿主会话。保留用户状态和旧目录，不进行全局 Docker 清理。安装后仍需保留本地市场引用的解压目录。
+
+实际并发最高可配置 32 路，仍受账号确认额度、仓库设置和任务数限制。新 Docker 实际任务停止后封存 6 小时，本机用户索引保留最近 128 个不同会话 ID。容器释放后 ID 和批次证据仍在，ID 无法恢复已删除容器。Linux 凭据依赖内核密钥环且最长 6 小时，Windows 凭据依赖当前用户的 DPAPI。
+
+## 已知限制
+
+本包不含账号凭据、模型额度、宿主应用、Docker 镜像和完整测试目录。只使用可信引擎、镜像与业务代码。Docker 权限可能允许访问封存源码与对话，本机 local 模式不具备容器级隔离。
+
+本轮验证环境为 Linux ARM64。Windows 启动与安装脚本可在 PowerShell 7 中做兼容性检查，Windows 原生 DSH、DPAPI 和 Docker Desktop 仍未通过目标机验收。开发机 Docker bridge 存在 DNS 超时，部分 cgroup 限额不可用。离线验收通过不能证明真实模型服务鉴权、额度或吞吐正常。

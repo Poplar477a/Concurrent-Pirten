@@ -4,7 +4,7 @@
 
 本插件采用 [MIT 许可证](plugins/pirten/LICENSE)。
 
-[四个版本和封存操作](../docs/editions.md) · [终端命令表](../docs/editions/terminal.md)
+[四个版本和封存操作](../docs/editions.md) · [终端命令表](../docs/editions/terminal.md) · [RC2 发布说明](../docs/releases/1.0.0-rc2.md)
 
 本机运行 `sh codex/pirten panel sessions` 或 `.\codex\pirten.ps1 panel sessions`，可查看最近 128 个不同的会话 ID。索引归本机用户所有，跨仓库和账号汇总，不经 Web 输出。实际 Docker 工作槽在停止后保留 6 小时，期限内可对合格的受阻或短会话显式执行一次 `--batch <批次号> --receipt <回执> emergency task7`。本机模式只留 ID 和批次证据。容器清理、账号密钥失效和会话索引轮换分别处理。
 
@@ -27,7 +27,7 @@ python -B -m unittest discover -s codex/tests -p 'test_*.py'
 
 本机模式的独立离线验证用 `python -B codex/tests/smoke.py local --installed`。它不会更改业务仓库的模式。上述测试不使用账号或模型额度。
 
-### 本机测试账号面板
+## 本机测试账号面板
 
 需要同一 Linux 用户、可用的内核密钥环、`/usr/bin/keyctl`（keyutils）、Node.js 22.5 以上及本仓库随附的依赖。首次准备依赖时先运行 `python -B tools/verify.py --prepare`。从源码根目录执行 `node plugin/dashboard.mjs --codex`，打开 `http://127.0.0.1:18732/`。此端口也用于 DSH 主面板，两者不能同时占用。面板只在本机监听。
 
@@ -55,21 +55,20 @@ python -B "$tool" --repo "$repo" --web-account plan codex/examples/plan.json
 
 页面仅列出本用户使用当前 Web 账号的 Docker 批次。展开槽位可查看计划任务书和核对摘要后的交接正文。浏览不会写入 `read.json`。正式回收仍需在 CLI 运行 `handoff`，逐项检查正文、补丁、测试及调用证据。详见[改进记录与适用范围](../docs/2026-12-29-web-and-concurrency.md)。
 
-## 1　Windows 安装一次
+## 安装、升级与目录
 
-完整解压到长期保留的目录，在含 install.ps1 的目录打开 PowerShell 7。需要 Git、Python 3.11+ 和带 plugin 命令的 Codex CLI。以普通用户安装到当前 Codex 配置。先检查版本，再执行安装。CLI 若不支持下列子命令，请先换用支持本地市场的版本。
+当前整包为 **1.0.0-rc2**，Codex 组件保持 1.3.1。先按[四版本指南](../docs/editions.md)选择 Windows Web、Linux Web 或 Linux 纯 CLI 包。Web 版均包含完整终端操作。
+
+完整解压后，从包根目录运行 `.\codex\install.ps1` 或 `./codex/install.sh`，再重开 Codex 会话。安装器会更新本地市场目录与缓存，同组件号升级也要重跑。Windows 使用 PowerShell 7，入口为 `.\codex\pirten.ps1`。Linux 使用 `./codex/pirten`，执行位不可用时可用 sh。
+
+以下 PowerShell 工作流假定从包根目录开始，先设置这两个变量。
 
 ~~~powershell
-python --version
-git --version
-codex --version
-codex plugin marketplace --help
-.\install.ps1
-$Tool = Join-Path $PWD 'pirten.ps1'
+$Tool = Join-Path $PWD 'codex/pirten.ps1'
 $Repo = 'F:\Projects\your-repo'
 ~~~
 
-将 $Repo 改为实际业务 Git 根目录。重开 Codex 会话，在插件选择器中启用 Pirten。宿主沙箱如需授权访问插件、状态目录或 Docker，请按实际命令授权。没有修改主会话模型或全局权限。若只想离线验证，可跳过安装、凭据和真实派发，直接在解压目录运行 tests 下的脚本。
+Linux 使用相同动作参数，将 `& $Tool` 替换为 `./codex/pirten`。工具、状态目录和 Docker 权限均由当前系统用户持有，不修改主指挥会话的全局模型或权限。发行 ZIP 没有 tests 目录，开发用离线测试需要 Git 副本。
 
 ## 公开仓库取源
 
@@ -92,7 +91,7 @@ git -C $Repo status --short
 启动 Docker Desktop 的 Linux 容器引擎。只接受本地命名管道或 Unix socket。已有可信镜像 pirten-airgap-box:local 可跳过构建并改用该名称。否则在解压目录构建，首次需要联网，Dockerfile 的 CLI 版本可用 --build-arg CODEX_VERSION=版本号 指定。预置镜像 ID 仅对应原开发机，其他机器务必使用下方参数固定本机 ID。
 
 ~~~powershell
-docker build -t pirten-codex:1 .
+docker build -t pirten-codex:1 ./codex
 if ($LASTEXITCODE) { throw 'Build failed' }
 $Image = docker image inspect --format '{{.Id}}' pirten-codex:1
 if ($LASTEXITCODE) { throw 'Image missing' }
@@ -155,7 +154,7 @@ Get-ChildItem -LiteralPath $BatchDir -Filter '*.patch' | ForEach-Object { git ap
 
 在本机审阅每份 patch 正文和实际测试证据。`review` 只是待审。分别核对交接正文、Git 审计和调用计数。
 
-### 候选版本离线验收
+## 候选版本离线验收
 
 在 Docker 模式下，获准运行项目代码后可用 `verify` 复测整批补丁。插件核对交接回执、基线、文件归属和补丁摘要，再在独立 Git 索引重放整批补丁。下面的命令只验收，不写工作树或暂存区。
 
@@ -222,7 +221,9 @@ handoff 返回 remaining、验收要求和审计证据。主控核实完成后�
 - BASE_CHANGED 或 DIRTY_REPO 时保留现有工作，先检查基线和用户改动。先读 handoff，确认需要接续后，把未完成的内容和已验证结论写入新计划，再执行 & $Tool --repo $Repo --batch $Review.batch run $Plan。新批只继承最新已提交源码，未应用的补丁不会自动带入。部分失败时整批禁止 apply，先逐份人工审查和恢复有效成果。
 - 状态在用户目录 .pirten-codex 下按仓库绝对路径哈希分开，doctor 返回 profile 路径。任务书、交接及补丁以明文留作审计。妥善保护，不要打包上传。异常终止后先检查 status 和真实进程，勿按名称批量清理。BUSY 表示另一批仍持有锁。
 
-## 6　离线验收
+## 6　源码离线验收
+
+本节从 Git 副本运行，发行 ZIP 不含 tests 目录。
 
 ~~~powershell
 python -B tests/test_dispatch.py

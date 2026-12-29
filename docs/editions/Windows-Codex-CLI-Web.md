@@ -1,15 +1,33 @@
-# Pirten · Windows Codex CLI-Web 1.3.1
+# Pirten RC2 · Windows Codex CLI-Web
 
-1.0.0-rc1 预发布，Codex 插件组件版本为 1.3.1，含完整终端面板和本机网页。使用 PowerShell 7，在解压根目录运行。请保留整个目录，启动脚本会读取旁边的 plugin 模块。第一条命令仅在安装或更新本地市场插件时使用。安装后重开 Codex 会话。
+整包 1.0.0-rc2，Codex 插件组件 1.3.1。包含本机网页与完整终端面板。
+
+## 安装前准备
+
+需要 PowerShell 7、Node.js 22.5 以上、Python 3.11 以上、Git，以及支持本地 plugin marketplace 的 Codex CLI。隔离任务另需 Docker Desktop 的 Linux 容器引擎和可信镜像。请完整解压并保留 codex 与 plugin 两个目录。
+
+## 安装与启动
+
+在解压根目录运行，随后重开 Codex 会话。
 
 ~~~powershell
 .\codex\install.ps1
-.\codex\pirten.ps1 panel
+.\codex\pirten.ps1 panel show
 .\codex\pirten.ps1 web
 ~~~
 
-网页运行时打开 http://127.0.0.1:18732/ 。按 Ctrl+C 关闭服务，终端仍可使用。导入的凭据由当前 Windows 用户的 DPAPI 加密保存在用户目录。同一用户权限的程序可能解密凭据。请勿共享状态目录。以下命令中的启动器请用 PowerShell 形式替换，Docker 需要本地 Linux 容器引擎。
+浏览器打开 http://127.0.0.1:18732/，按 Ctrl+C 停止服务。终端无需网页，在同一目录运行 `.\codex\pirten.ps1 panel`。先导入官方 .sh 配置文本，再切换账号。导入不执行脚本，也不会派发任务。凭据由当前用户 DPAPI 加密存储，同一用户权限的程序仍可能解密。
 
-## 验证范围
+## RC2 升级与安全边界
 
-本包不含账号凭据、会话索引、宿主应用或 Docker 镜像。既有开发验证达到 8 路，本次只读代码审查确认 32 个实际容器同时运行，32 槽均产生模型调用。27 槽待审、5 槽受阻，不能视为整批审查通过。当前 Linux 开发机的 Docker 网桥仍有 DNS 超时，缺少部分 cgroup 限额能力。请在目标机检查网络、资源限制和可用磁盘。Windows 原生 DSH 和 DPAPI 尚未完成目标机验证。
+RC2 纳入隔离工作槽的敏感工具结果提前拦截与上游拒绝诊断。钩子仅安装到新建工作槽，不修改主指挥会话。格式检查可能误报或漏报，未覆盖所有出站内容。旧封存槽保持原规则。
+
+内部组件号与 RC1 相同。升级时完整解压到新目录，等旧批次结束后重新运行安装器，再重开宿主会话。保留用户状态和旧目录，不进行全局 Docker 清理。安装后仍需保留本地市场引用的解压目录。
+
+实际并发最高可配置 32 路，仍受账号确认额度、仓库设置和任务数限制。新 Docker 实际任务停止后封存 6 小时，本机用户索引保留最近 128 个不同会话 ID。容器释放后 ID 和批次证据仍在，ID 无法恢复已删除容器。Linux 凭据依赖内核密钥环且最长 6 小时，Windows 凭据依赖当前用户的 DPAPI。
+
+## 已知限制
+
+本包不含账号凭据、模型额度、宿主应用、Docker 镜像和完整测试目录。只使用可信引擎、镜像与业务代码。Docker 权限可能允许访问封存源码与对话，本机 local 模式不具备容器级隔离。
+
+本轮验证环境为 Linux ARM64。Windows 启动与安装脚本可在 PowerShell 7 中做兼容性检查，Windows 原生 DSH、DPAPI 和 Docker Desktop 仍未通过目标机验收。开发机 Docker bridge 存在 DNS 超时，部分 cgroup 限额不可用。离线验收通过不能证明真实模型服务鉴权、额度或吞吐正常。

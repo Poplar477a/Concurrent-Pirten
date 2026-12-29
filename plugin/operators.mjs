@@ -36,7 +36,9 @@ export function operatorPause(dir,account){
  const prefix='hold-'+account+'-'
  const now=Date.now()
  let until=0
- for(const name of fs.readdirSync(dir)){
+ let entries
+ try{entries=fs.readdirSync(dir)}catch(error){if(error.code==='ENOENT')return 0;throw error}
+ for(const name of entries){
   if(!name.startsWith(prefix))continue
   const stamp=Number(name.slice(prefix.length))
   if(!Number.isSafeInteger(stamp)||stamp<=now||stamp<=until)continue
