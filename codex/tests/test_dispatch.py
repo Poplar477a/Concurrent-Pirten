@@ -1,4 +1,4 @@
-import unittest, tempfile, sys, base64
+import unittest, tempfile, sys, base64, tomllib
 from unittest.mock import patch
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
@@ -33,10 +33,40 @@ class Test(unittest.TestCase):
         self.call('init','local')
     def commit(self):
         p.git(self.repo,'-c','user.name=Example','-c','user.email=local@example.invalid','commit','--allow-empty','-qm','baseline')
-    def dispatch(self):
+    def dispatch(self,*options):
         f=self.repo.parent/'plan.json'
         p.write(f,self.plan)
-        return self.call('run',str(f))['tasks']
+        return self.call(*options,'run',str(f))['tasks']
+    def test_effort_is_explicit_and_shared_by_every_slot(self):
+        import io,tarfile,json
+        plan=self.repo.parent/'plan.json'
+        self.plan['parallel']=2
+        p.write(plan,self.plan)
+        self.assertEqual(self.call('plan',str(plan))['effort'],'high')
+        preview=self.call('--effort','Ultra','plan',str(plan))
+        self.assertEqual((preview['model'],preview['effort']),('gpt-6.3-astra','ultra'))
+        self.worker.assert_not_called()
+        observed={}
+        def capture(package,config,smoke,progress):
+            archive=io.BytesIO()
+            package(archive)
+            archive.seek(0)
+            with tarfile.open(fileobj=archive) as tar:
+                task=json.load(tar.extractfile('task.json'))
+                cfg=tomllib.loads(tar.extractfile('home/config.toml').read().decode())
+            observed[task['slot']]=(task['effort'],cfg['model_reasoning_effort'],cfg['model'])
+            if task['slot']=='task1':return self.result
+            f=task['files'][0]
+            diff=f'diff --git a/{f} b/{f}\nnew file mode 100644\n--- /dev/null\n+++ b/{f}\n@@ -0,0 +1 @@\n+pass\n'
+            return dict(self.result,patch=base64.b64encode(diff.encode()).decode())
+        self.worker.side_effect=capture
+        tasks=self.dispatch('--effort','ultra')
+        self.assertEqual([t['state'] for t in tasks],['review','review'])
+        report=self.call('status')
+        self.assertEqual((report['effort'],report['model']),('ultra',preview['model']))
+        self.assertEqual(observed,{k:('ultra','ultra',preview['model']) for k in ('task1','task2')})
+        self.assertEqual(self.call('plan',str(plan))['effort'],'high')
+        self.assertNotIn('effort',p.read(next(p.HOME.glob('*/profile.json'))))
     def test_apply(self):
         self.plan['tasks'].pop()
         self.assertEqual(self.dispatch()[0]['state'],'review')
@@ -77,6 +107,31 @@ class Test(unittest.TestCase):
         self.assertTrue(report['evidence'][0]['patch'])
         with self.assertRaisesRegex(ValueError,'UNSETTLED'):
             self.call('--receipt',report['receipt'],'apply')
+    def test_live_timeout_survives_an_otherwise_clean_final_read(self):
+        from budget import Meter
+        from worker import final_budget
+        from unittest.mock import patch
+        home=self.repo.parent/'meter'
+        trace=home/'sessions/only.jsonl'
+        trace.parent.mkdir(parents=True)
+        trace.write_text('{"type":"token_usage_record","payload":{"usage":{"input_tokens":9424}}}\n'*3)
+        with patch('budget.time.monotonic',return_value=0) as clock:
+            m=Meter(home,effort='ultra')
+            self.assertEqual(m.poll(),'normal')
+            clock.return_value=216
+            self.assertEqual(m.poll(),'normal')
+            clock.return_value=360
+            stopped=m.poll()
+            reason=m.timeout
+            self.assertEqual((stopped,reason),('invalid','PROGRESS_TIMEOUT'))
+            self.assertEqual(m.poll(final=True),'normal')
+            budget=m.receipt(final_budget(m,stopped))
+            self.assertEqual((budget['stage'],budget['usageHealthy'],budget['calls']),('invalid',False,3))
+        self.result.update(error=reason,budget=budget,calls=3,peak=9424,body='',patch='')
+        task=self.dispatch('--effort','ultra')[0]
+        self.assertEqual((task['state'],task['error'],task['handoffExists']),('blocked',reason,False))
+        self.assertEqual(task['budget'],budget)
+        self.assertFalse(self.call('status')['pendingReview'])
     def test_no_meter(self):
         self.result.pop('budget')
         self.assertEqual(self.dispatch()[0]['error'],'TELEMETRY_UNAVAILABLE')

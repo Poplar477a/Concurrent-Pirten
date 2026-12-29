@@ -45,7 +45,7 @@ stream_max_retries = 0
                   sandbox='workspace-write',smoke=False)
         for name,value in {'repo/input.txt':b'fixture','home/config.toml':config.encode(),
             'home/AGENTS.md':b'fixture','home/skills/session-handoff/SKILL.md':b'---\nname: session-handoff\ndescription: fixture\n---\n',
-            'task.json':json.dumps(task).encode(),'budget.py':(scripts/'budget.py').read_bytes()}.items():
+            'task.json':json.dumps(task).encode(),'check_calls.py':(scripts/'check_calls.py').read_bytes(),'budget.py':(scripts/'budget.py').read_bytes()}.items():
             info=tarfile.TarInfo(name)
             info.size=len(value)
             archive.addfile(info,io.BytesIO(value))
@@ -56,6 +56,7 @@ stream_max_retries = 0
     rows=[json.loads(line) for line in result.stdout.splitlines()]
     final=rows[-1]
     print('CLI turns',len(seen),'hook notice',any(seen),'live events',len(rows)-1,'error',final.get('error'),'budget',final.get('budget'))
+    assert len([event for event in rows if 'sessionId' in event])==1
     assert len(seen)==2 and seen[-1] and not final.get('patch')
     assert final['budget']['stage']=='handoff' and final['budget']['pendingTools']==0
     assert final['error']=='HANDOFF_INCOMPLETE' and len(rows)>1

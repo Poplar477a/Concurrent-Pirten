@@ -7,7 +7,7 @@ import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {compile,digest,work,lengthState,shouldReview,budgetIssue,engineeringCheckpoint} from './core.mjs'
 import {captureNote} from './handoff.mjs'
-import {execute,waitForExit,workerRules,location} from './isolation.mjs'
+import {execute,waitForExit,workerRules,location,images} from './isolation.mjs'
 
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 import {transportState,recordFailure,acknowledge,requireTransport,classifySlots} from './transport.mjs'
@@ -208,10 +208,14 @@ test('execution timeout is retained as an error instead of an early zero-session
 
 function dockerShell(script,input,{timeout=30000,pids=64}={}){
   const run=promisify(execFile)
-  const child=run('docker.exe',[
-    'run','--rm','-i','--network','none','--user','0:0','--cap-drop','ALL',
+  // Only these offline fixtures may use a locally built Linux image. Runtime pins stay unchanged.
+  const linux=process.platform==='linux'
+  const image=linux&&process.env.PIRTEN_TEST_IMAGE_ID||images.base
+  assert.match(image,/^sha256:[a-f0-9]{64}$/)
+  const child=run(linux?'docker':'docker.exe',[
+    'run','--rm','-i','--pull=never','--workdir','/workspace','--network','none','--user','0:0','--cap-drop','ALL',
     '--security-opt','no-new-privileges','--pids-limit',String(pids),
-    '--entrypoint','sh','sha256:c661e45652267576b373c3af91daa5a28dfec5fd7c9d3b503e50c42383b15717','-ec',script
+    '--entrypoint','sh',image,'-ec',script
   ],{windowsHide:true,timeout,maxBuffer:100000})
   child.child.stdin.on('error',()=>{})
   child.child.stdin.end(input)

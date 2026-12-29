@@ -69,7 +69,7 @@ export function bindBatch(scope,fn,dir=root){
    return true
  })
 }
-function locked(dir,fn){
+export function locked(dir,fn){
  fs.mkdirSync(dir,{recursive:true})
  const path=join(dir,'limits.lock')
  let fd

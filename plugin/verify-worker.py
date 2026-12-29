@@ -1,11 +1,21 @@
 import os,sys,json,subprocess as sp,threading,runpy,contextlib,io
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,HTTPServer
-assert Path('/.dockerenv').is_file() and [f.name for f in Path('/sys/class/net').iterdir()]==['lo']
+# Some Linux kernels create dormant tunnel interfaces in every new network namespace.
+net=Path('/sys/class/net')
+assert Path('/.dockerenv').is_file() and (net/'lo').is_dir()
+for dev in net.iterdir():
+    if dev.name=='lo':continue
+    assert dev.name in {'erspan0','gre0','gretap0','ip6_vti0','ip6gre0','ip6tnl0','ip_vti0','sit0','tunl0'}
+    assert (dev/'operstate').read_text().strip()=='down' and not int((dev/'flags').read_text(),16)&1
+assert all(row.split()[0]=='lo' for row in Path('/proc/net/route').read_text().splitlines()[1:])
+v6=Path('/proc/net/ipv6_route')
+assert not v6.exists() or all(row.split()[-1]=='lo' for row in v6.read_text().splitlines())
 p=json.load(sys.stdin)
 assert p['project']=='test-project' and p['slot']=='task1'
 work,home,tmp=map(Path,(p['dir'],p['home'],p['tmp']))
 repo=Path('/workspace')/p['project']
+os.chdir('/')
 repo.parent.rmdir()
 repo.mkdir(parents=True)
 def git(root,*args):return sp.check_output(['git','-C',str(root),*args],text=True).strip()

@@ -72,6 +72,20 @@ def handoff_text(wt,slot):
     except FileNotFoundError:return dict(noteError='missing')
     except (OSError,ValueError,UnicodeError):return dict(noteError='unsafe')
 
+def session_id(path,work):
+    try:
+        if path.resolve()!=path or path.stat().st_nlink!=1:return None
+        with path.open('rb') as stream:line=stream.readline(2097153)
+        if not line.endswith(b'\n') or len(line)>2097152:return None
+        event=json.loads(line)
+        payload=event.get('payload') or {}
+        sid=payload.get('id')
+        if (event.get('type')=='session_meta' and payload.get('cwd')==str(work) and isinstance(sid,str)
+                and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',sid)
+                and path.name.endswith('-'+sid+'.jsonl')):return sid
+    except (ValueError,TypeError,OSError,AttributeError,RuntimeError):pass
+    return None
+
 def rules_digest(home):
     import os,stat
     digest=hashlib.sha256()
@@ -140,6 +154,7 @@ def main():
             row=usage(max(files,key=lambda f:f.stat().st_mtime)) if files else dict(budget="unknown")
             row["sessions"]=len(files)
             if len(files)==1 and files[0].is_file() and not files[0].is_symlink():
+                if capture:row["sessionId"]=session_id(files[0],wt)
                 with files[0].open(encoding="utf8",errors="ignore") as stream:
                     for entry in stream:
                         if '"turn_context"' not in entry: continue

@@ -7,7 +7,7 @@ import {promisify} from 'node:util'
 import {location,docker,input,loadPlan,images} from './isolation.mjs'
 import {policy,seats,validId} from './limits.mjs'
 import {fail,redact} from './safety.mjs'
-import {digest} from './core.mjs'
+import {digest,rememberSession} from './core.mjs'
 import {readJsonState} from './state.mjs'
 import {readSidecar,writeSidecar,validBatch,validSlot} from './sidecar.mjs'
 
@@ -485,6 +485,7 @@ export async function runEmergency({batch,slot,prompt,state=defaultState,deps={}
   const expectedHead=metrics.archived?metrics.commit:plan.head
   const range=await backend.gitRange(container.cid,container.loc,plan.head,read.head||'HEAD')
   const checked=validateSlotRead(read,{metrics,loc:container.loc,owned:task.owned_files,base:plan.head,expectedHead,range})
+  if(!await rememberSession(state,id,slot,checked.sessionId))fail('SESSION_ID_MISSING','会话 ID 未登记')
   if(record.promptSource==='default'&&record.governorNote){
    text=defaultPrompt(record.governorNote)
    record.promptSha256=sha256(text)

@@ -18,6 +18,22 @@ class Budget(unittest.TestCase):
             row={}
             classify_error(line,row)
             self.assertEqual(row,expected)
+    def test_probe_session_metadata(self):
+        from probe import session_id
+        with tempfile.TemporaryDirectory() as tmp:
+            work=Path(tmp).resolve()
+            sid='00000000-1111-2222-3333-444444444444'
+            path=work/('rollout-2026-12-29T00-00-00-'+sid+'.jsonl')
+            entry=dict(type='session_meta',payload=dict(id=sid,cwd=str(work)))
+            path.write_text(json.dumps(entry)+'\n')
+            self.assertEqual(session_id(path,work),sid)
+            self.assertIsNone(session_id(path,work/'other'))
+            path.write_text(json.dumps(entry))
+            self.assertIsNone(session_id(path,work))
+            entry['payload']['id']=sid[::-1]
+            path.write_text(json.dumps(entry)+'\n')
+            self.assertIsNone(session_id(path,work))
+
     def test_probe_receipt(self):
         from probe import apply_budget
         valid=dict(stage='handoff',calls=68,peak=11111,usageHealthy=True,pendingTools=0,unmatchedTools=0)
@@ -48,6 +64,29 @@ class Budget(unittest.TestCase):
             self.assertEqual(m.poll(),'invalid')
             with f.open('a') as out:out.write('{"type":"token_usage_record"')
             self.assertEqual(m.poll(final=True),'invalid')
+    def test_ultra_silence_requires_valid_samples_and_has_finite_deadlines(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d,patch('budget.time.monotonic',return_value=0) as clock:
+            home=Path(d).resolve()
+            m=Meter(home,effort='ultra')
+            clock.return_value=180
+            self.assertEqual((m.poll(),m.timeout),('invalid','PROGRESS_TIMEOUT'))
+            trace=home/'sessions/only.jsonl'
+            trace.parent.mkdir()
+            line=json.dumps(dict(type='token_usage_record',payload=dict(usage=dict(input_tokens=9424))))+'\n'
+            trace.write_text(line*3)
+            self.assertEqual(m.poll(),'normal')
+            for seconds in (180,216,359):
+                clock.return_value=180+seconds
+                self.assertEqual((m.poll(),m.calls,m.timeout),('normal',3,None))
+            clock.return_value=540
+            self.assertEqual((m.poll(),m.timeout),('invalid','PROGRESS_TIMEOUT'))
+            m.record(dict(type='response_item',payload=dict(type='function_call',call_id='a')))
+            self.assertEqual(m.poll(),'normal')
+            clock.return_value=780
+            self.assertEqual((m.poll(),m.timeout),('invalid','USAGE_TIMEOUT'))
+            trace.write_text('')
+            self.assertEqual((m.poll(),m.timeout),('invalid',None))
     def test_pairs_and_trend(self):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d).resolve()

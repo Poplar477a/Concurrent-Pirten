@@ -2,9 +2,12 @@
 import argparse, base64, concurrent.futures as futures, hashlib, io, json
 import mmap, tempfile, os, re, shutil, subprocess as sp, sys, tarfile, threading, time, uuid
 from pathlib import Path
+import retention
 
 HERE=Path(__file__).resolve().parent
 HOME=Path.home()/".pirten-codex"
+MODEL="gpt-6.3-astra"
+EFFORTS=("high","ultra")
 SECRET=re.compile(rb"(?i)\b(?:sk-|ghp_|github_pat_|AKIA|AIza)[\w-]{10,}|bearer\s+[\w.+/-]{14,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https?://[^/\s]+:[^/\s]+@|(?:api[_-]?key|password|client_secret|access_token)\s*[:=]\s*['\x22][^'\x22]{9,}")
 def check(ok,reason):
     if not ok: raise ValueError(reason)
@@ -97,7 +100,15 @@ def snapshot(repo,base,output=None):
         check(seen==paths,"EXPORT_MISMATCH")
     return output
 
-def payload(data,job,slot,mode,smoke,out):
+def worker_config(effort="high"):
+    check(effort in EFFORTS,"INVALID_EFFORT")
+    text=(HERE.parent/"profiles/worker.toml").read_text(encoding="utf8")
+    default='model_reasoning_effort = "high"'
+    check(text.count(default)==1 and f'model = "{MODEL}"' in text.splitlines(),"PROVIDER_CONFIG")
+    text=text.replace(default,f'model_reasoning_effort = "{effort}"')
+    return text.encode()
+
+def payload(data,job,slot,mode,smoke,out,effort="high"):
     def add(name,b,mode=0o644):
         member=tarfile.TarInfo(name)
         member.mode=mode
@@ -114,10 +125,10 @@ def payload(data,job,slot,mode,smoke,out):
                     member.size=f.size
                     member.mode=f.mode&0o755
                     target.addfile(member,source.extractfile(f))
-        add("task.json",json.dumps(dict(slot=slot,prompt=prompt,files=job["files"],smoke=smoke,
+        add("task.json",json.dumps(dict(slot=slot,prompt=prompt,files=job["files"],smoke=smoke,effort=effort,
                 sandbox="danger-full-access" if mode=="docker" else "workspace-write")).encode())
         for name in ["budget.py","check_calls.py"]:add(name,(HERE/name).read_bytes())
-        add("home/config.toml",(HERE.parent/"profiles/worker.toml").read_bytes())
+        add("home/config.toml",worker_config(effort))
         for name,dest in [("worker-AGENTS.md","AGENTS.md"),("worker-SKILL.md","skills/session-handoff/SKILL.md")]:
             text=(HERE/name).read_text(encoding="utf8").replace("{{SLOT}}",slot)
             interpreter="python3" if mode=="docker" or os.name!="nt" else "python"
@@ -152,14 +163,43 @@ def safe_meter(row):
 def execute(data,cfg,smoke,progress=None):
     env=environment(smoke)
     prefix=b""
+    seal=None
+    ref=cfg.get('_ref')
+    resume=cfg.get('_resume')
     if cfg["mode"]=="docker":
         local_engine()
-        args=["docker","run","--rm","--pull=never","-i","--cap-drop=ALL","--security-opt=no-new-privileges",
-            "--network","none" if smoke else "bridge","--pids-limit=512","--init","--entrypoint=python3"]
-        prefix=env.pop("PIRTEN_API_KEY","").encode()+b"\n"
-        args += [cfg["image"],"-I","-B","-c",(HERE/"worker.py").read_text(encoding="utf8")]
+        flags=["--pull=never","-i","--cap-drop=ALL","--security-opt=no-new-privileges",
+            "--network","none" if smoke else "bridge","--pids-limit=512","--init","--entrypoint=python3",
+            cfg['image'],"-I","-B","-c",(HERE/"worker.py").read_text(encoding="utf8")]
+        request=None
+        if smoke:
+            args=['docker','run','--rm',*flags]
+        else:
+            if resume:
+                seal=retention.lookup(HOME,resume,cfg['image'],command)
+                check(not seal.get('usedBy'),'REPAIR_ALREADY_STARTED')
+                request={k:seal[k] for k in ('slot','sessionId','base','proof')}
+                request.update(calls=resume['calls'],peak=resume['peak'])
+                seal.update(usedBy=ref['batch'],sealedAt=0)
+                retention.save(retention.seal_path(HOME,seal),seal)
+            else:
+                seal=retention.create(HOME,ref,cfg['image'],['--log-driver','none',*flags],command)
+            args=['docker','start','--attach','--interactive',seal['cid']]
+        prefix=json.dumps([env.pop('PIRTEN_API_KEY',''),env.pop('PIRTEN_ACTOR',''),request]).encode()+b'\n'
     else:
-        args=[sys.executable,"-I","-B",str(HERE/"worker.py")]
+        args=[sys.executable,'-I','-B',str(HERE/'worker.py')]
+    try:
+        result=exchange(args,env,prefix,None if resume else data,progress,ref,seal,smoke)
+    finally:
+        if seal:
+            retention.verify(seal,command)
+            seal['sealedAt']=retention.now_ms()
+            retention.save(retention.seal_path(HOME,seal),seal)
+    if seal:result['sealedAt']=seal['sealedAt']
+    return result
+
+def exchange(args,env,prefix,data,progress,ref,seal,smoke):
+    recorded=False
     # Consume accounting events during execution. Only the final record can carry a patch.
     with sp.Popen(args,cwd=HERE,env=env,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.DEVNULL) as proc:
         timer=threading.Timer(2300,proc.kill)
@@ -167,15 +207,28 @@ def execute(data,cfg,smoke,progress=None):
         try:
             with proc.stdin as stream:
                 stream.write(prefix)
-                data(stream)
+                if data:data(stream)
             result=None
             for line in proc.stdout:
                 obj=json.loads(line)
                 check(result is None,"DUPLICATE_RESULT")
-                if "stage" in obj:
+                if 'sessionId' in obj:
+                    check(not smoke and not recorded and set(obj)=={'sessionId','base','proof'} and
+                          retention.ID.fullmatch(obj['sessionId']) and retention.HEX.fullmatch(obj['proof']) and
+                          re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?',obj['base']),'SESSION_METADATA')
+                    if seal:check(all(seal.get(k,v)==v for k,v in obj.items()),'SESSION_MISMATCH')
+                    retention.remember(HOME,ref,obj['sessionId'],'docker' if seal else 'local')
+                    if seal:
+                        seal.update(obj)
+                        retention.save(retention.seal_path(HOME,seal),seal)
+                    recorded=True
+                elif "stage" in obj:
                     if progress:progress(safe_meter(obj))
                 else:result=obj
             check(proc.wait()==0 and isinstance(result,dict),"WORKER_TRANSPORT")
+            if not smoke:
+                result['sessionRecorded']=recorded
+                if not recorded:result['error']=result.get('error') or 'SESSION_ID_MISSING'
             return result
         finally:
             timer.cancel()
@@ -281,6 +334,7 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
     clean(repo)
     base=head(repo)
     if parent and parent.get("continuation"):check(parent["head"]==base,"BASE_CHANGED")
+    if parent and parent.get('emergency'):check(parent['base']==base,'BASE_CHANGED')
     data=snapshot(repo,base,archive)
     if not smoke:
         check(not stream_state()["paused"],"TRANSPORT_HOLD")
@@ -291,6 +345,7 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
     stop=threading.Event()
     report={"batch":batch.name,"parent":parent,"base":base,"mode":cfg["mode"],"parallel":n,"smoke":smoke,
             "tasks":[dict(job,state="queued") for job in plan["tasks"]]}
+    if not smoke:report.update(model=MODEL,effort=cfg.get("effort","high"))
     report.update(image=cfg.get("image"),currentItems=ids,dependencies=layout["dependencies"],remaining=len(remaining))
     if deferred:
         write(batch/"remaining.json",deferred)
@@ -314,12 +369,15 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
             return
         update(i,state="running")
         try:
-            def package(stream):payload(data,job,slot,cfg["mode"],smoke,stream)
+            def package(stream):payload(data,job,slot,cfg["mode"],smoke,stream,cfg.get("effort","high"))
             if stop.is_set():
                 update(i,state="held")
                 return
-            result=execute(package,cfg,smoke,
+            ref=dict(repo=state.name,batch=batch.name,slot=slot)
+            result=execute(package,dict(cfg,_ref=ref),smoke,
                            lambda m:update(i,budget=m,calls=m["calls"],peak=m["peak"]))
+            if 'sessionRecorded' in result:
+                update(i,sessionRecorded=result['sessionRecorded'],sealedAt=result.get('sealedAt'))
             if result.get("error"):stop.set()
             if not smoke and result.get("error") in ("STREAM_DECODE","STREAM_SEND","STREAM_DISCONNECTED"):
                 with mutex:record_stream(batch.name,slot,result["error"],int(time.time()))
@@ -404,9 +462,35 @@ def records(repo,state,args,cfg=None):
         return sha((json.dumps(row)+json.dumps(notes)).encode())
     original={k:v for k,v in report.items() if k not in ("applied","appliedTree")}
     proof=digest(original)
+    if action=="emergency":
+        check(args.batch and key==read(state/"latest.json") and args.receipt==proof and read(batch/"read.json")==proof,"READ_HANDOFF")
+        check(not report.get('applied') and 'pendingReview' in report and report['mode']==cfg['mode']=='docker', 'REPAIR_NOT_ALLOWED')
+        check(report.get('image')==cfg['image'] and report.get('webAccount')==cfg.get('webAccount'), 'REPAIR_SCOPE_CHANGED')
+        check(report['base']==head(repo),'BASE_CHANGED')
+        check(args.value and retention.SLOT.fullmatch(args.value),'INVALID_SLOT')
+        index=int(args.value[4:])-1
+        check(index<len(report['tasks']),'INVALID_SLOT')
+        item=report['tasks'][index]
+        ref=dict(repo=state.name,batch=key,slot=args.value,calls=item.get('calls'),peak=item.get('peak'))
+        check(item['state']=='blocked' or item.get('short'),'REPAIR_NOT_NEEDED')
+        check(retention.seal_path(HOME,ref).is_file(),'NO_SEALED_SESSION')
+        meter=item.get('budget') or {}
+        check(item.get('error') not in ('RATE_LIMIT','AUTH_DENIED','RULES_CHANGED','SENSITIVE_HANDOFF','OUTSIDE_OWNERSHIP')
+              and type(ref['calls']) is int and 0<ref['calls']<86 and type(ref['peak']) is int and 0<ref['peak']<225000
+              and meter.get('calls')==ref['calls'] and meter.get('peak')==ref['peak']
+              and meter.get('pendingTools')==meter.get('unmatchedTools')==0,'REPAIR_NOT_ALLOWED')
+        local_engine()
+        sealed=retention.lookup(HOME,ref,cfg['image'],command)
+        check(not sealed.get('usedBy'),'REPAIR_ALREADY_STARTED')
+        check(report.get('provider')==cfg.get('webProvider'),'REPAIR_SCOPE_CHANGED')
+        job={k:item[k] for k in ('task','files','acceptance')}
+        parent=dict(batch=key,slot=args.value,base=report['base'],emergency=True,callsBefore=ref['calls'])
+        return run(repo,state,dict(cfg,_resume=ref,effort=report['effort']),dict(parallel=1,tasks=[job]),False,parent)
     if action=="next":
         check(key==read(state/"latest.json") and report.get("applied") and report.get("remaining"),"NO_PENDING_QUEUE")
         check(not args.value and report["mode"]==cfg["mode"] and report.get("image")==cfg.get("image"),"PLAN_CHANGED")
+        cfg=dict(cfg,effort=cfg.get("effort",report.get("effort","high")))
+        check(cfg["effort"] in EFFORTS,"INVALID_EFFORT")
         check(args.receipt==proof and read(batch/"read.json")==proof,"READ_HANDOFF")
         check(all(t.get("handoffExists") and not t["short"] and t["state"]=="review" and not t.get("error")
                   for t in report["tasks"]),"REVIEW_REQUIRED")
@@ -435,7 +519,7 @@ def records(repo,state,args,cfg=None):
         return {"batch":key,"handoffs":notes,"receipt":proof,"base":report["base"],
                 "baseChanged":head(repo)!=report["base"],"parent":report.get("parent"),
                 "remaining":report.get("remaining",0),"dependencies":report.get("dependencies",[]),
-                "evidence":[{k:t.get(k) for k in ("state","error","budget","changed","patch","handoffExists","short","acceptance","files")} for t in report["tasks"]]}
+                "evidence":[{k:t.get(k) for k in ("state","error","budget","changed","patch","handoffExists","short","acceptance","files","sessionRecorded","sealedAt")} for t in report["tasks"]]}
     check(not report.get("applied") and report.get("pendingReview"),"UNSETTLED")
     check((batch/"read.json").exists() and read(batch/"read.json")==args.receipt==proof,"READ_HANDOFF")
     check(head(repo)==report["base"],"BASE_CHANGED")
@@ -464,10 +548,12 @@ def main():
     p.add_argument("--batch")
     p.add_argument("--receipt")
     p.add_argument("--image")
-    p.add_argument("action",choices=["source","init","limit","credential","doctor","plan","run","status","recover","handoff","apply","next","smoke","resume-transport","resume-quota"])
+    p.add_argument("--effort",type=str.lower,choices=EFFORTS,help="Reasoning effort for plan/run (default high) or next (inherits)")
+    p.add_argument("action",choices=["sessions","prune","emergency","source","init","limit","credential","doctor","plan","run","status","recover","handoff","apply","next","smoke","resume-transport","resume-quota"])
     p.add_argument("value",nargs="?")
     p.add_argument("extra",nargs="*")
     args=p.parse_args()
+    if args.effort:check(args.action in ("plan","run","next"),"EFFORT_ACTION")
     if args.action=="source":
         from public_source import build
         check(args.value and "--repo" in sys.argv,"SOURCE_TARGET")
@@ -480,6 +566,10 @@ def main():
         return build(args.repo.absolute(),urls)
     check(not args.extra,"UNEXPECTED_ARGUMENT")
     HOME.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if args.action=='sessions':
+        return dict(limit=retention.LIMIT,sessions=retention.history(HOME))
+    if args.action=='prune':
+        with lockfile(HOME/'active.lock'):return retention.collect(HOME,command,local_engine)
     if args.action=="credential":
         import getpass
         check(os.name=="nt" and sys.stdin.isatty(),"WINDOWS_TERMINAL_REQUIRED")
@@ -511,6 +601,8 @@ def main():
     check(cfgfile.is_file(),"INITIALIZE_MODE_FIRST")
     cfg=read(cfgfile)
     check(cfg["mode"] in ("docker","local") and type(cfg["limit"])==int and 1<=cfg["limit"]<=32,"BAD_PROFILE")
+    check(not {"_resume","_ref","webAccount","webSerial","webProvider","effort","accountLimit","repoLimit"}.intersection(cfg),"BAD_PROFILE")
+    if args.effort:cfg=dict(cfg,effort=args.effort)
     if args.action=="resume-transport":
         check(args.value=="confirmed","CHECK_TRANSPORT_FIRST")
         with lockfile(HOME/"active.lock"):
@@ -528,9 +620,11 @@ def main():
         check(args.value=="confirmed","CONFIRM_QUOTA_FIRST")
         with lockfile(HOME/"active.lock"):(HOME/"rate-limit.json").unlink(missing_ok=True)
         return {"paused":False}
-    if args.action=="next":
+    if args.action in ("next","emergency"):
         check(args.batch and args.receipt,"READ_HANDOFF")
-        with lockfile(HOME/"active.lock"):return records(repo,state,args,cfg)
+        with lockfile(HOME/"active.lock"):
+            retention.history(HOME)
+            return records(repo,state,args,cfg)
     smoke=args.action=="smoke"
     if smoke:
         plan={"parallel":2,"tasks":[dict(task="验证隔离工作区初始化与 Git 补丁生成",files=["pirten-smoke-"+uuid.uuid4().hex+".txt"],
@@ -543,9 +637,13 @@ def main():
         clean(repo)
         base=head(repo)
         snapshot(repo,base)
-        return {"mode":cfg["mode"],"base":base,**layout,"count":len(plan["tasks"]),"dispatched":False}
+        return {"mode":cfg["mode"],"base":base,**layout,"count":len(plan["tasks"]),"dispatched":False,
+                "model":MODEL,"effort":cfg.get("effort","high")}
     with lockfile(HOME/"active.lock"):
         parent=None
+        if not smoke:
+            retention.history(HOME)
+            retention.collect(HOME,command,local_engine)
         if not smoke and (state/"latest.json").exists():
             previous=records(repo,state,argparse.Namespace(action="status",batch=None))
             check(previous.get("applied") or args.batch==previous["batch"] and all(t["state"] not in ("running","queued") for t in previous["tasks"]) and

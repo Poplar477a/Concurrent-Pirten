@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {digest} from './core.mjs'
+import {digest,rememberSession} from './core.mjs'
 import {location} from './isolation.mjs'
 import {retentionMs,sweepSealed} from './retention.mjs'
 
@@ -115,4 +115,27 @@ test('a crash after removal can be reconciled from the stored container receipt'
  assert.equal((await f.run()).released,1)
  assert.equal(f.read().released,true)
  assert.equal(f.read().retiring,undefined)
+})
+
+test('private session index keeps 128 unique IDs across batches and preserves invalid evidence',async t=>{
+ const root=fs.mkdtempSync(join(tmpdir(),'sessions-'))
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+ const path=join(root,'recent-sessions.json'),batch='a'.repeat(64)
+ const sid=i=>'11111111-aaaa-bbbb-cccc-'+String(i).padStart(12,'0')
+ const rows=()=>JSON.parse(fs.readFileSync(path,'utf8'))
+ assert.equal(await rememberSession(root,batch,'task7','invalid'),false)
+ assert.equal(fs.existsSync(path),false)
+ for(let i=0;i<130;i++)assert.ok(await rememberSession(root,batch,'task7',sid(i)))
+ await rememberSession(root,'b'.repeat(64),'task1',sid(20))
+ assert.equal(rows().length,128)
+ assert.equal(new Set(rows().map(r=>r.sessionId)).size,128)
+ assert.equal(rows()[0].sessionId,sid(20))
+ assert.equal(rows()[0].slot,'task1')
+ assert.equal(rows().at(-1).sessionId,sid(2))
+ await sweepSealed({state:root,now:Date.now()+retentionMs})
+ assert.equal(rows().length,128)
+ if(process.platform!=='win32')assert.equal(fs.statSync(path).mode&0o777,0o600)
+ fs.writeFileSync(path,'[]!')
+ await assert.rejects(rememberSession(root,batch,'task1',sid(130)))
+ assert.equal(fs.readFileSync(path,'utf8'),'[]!')
 })

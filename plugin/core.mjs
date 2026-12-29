@@ -1,10 +1,10 @@
 import {recordFailure,requireTransport,transportState} from './transport.mjs'
 import {captureNote,completionOf,eligibleLength} from './handoff.mjs'
 import {fault,redact} from './safety.mjs'
-import {readSidecar} from './sidecar.mjs'
+import {readSidecar,validBatch,validSlot} from './sidecar.mjs'
 import {cooldown,hold,operatorPause} from './lifecycle.mjs'
 import {guard,protectedPath,outsideCount} from './guard.mjs'
-import {bindBatch,policy,acquireSeat,freeSeat} from './limits.mjs'
+import {bindBatch,policy,acquireSeat,freeSeat,locked} from './limits.mjs'
 import {archiveSlot,vault,inspect,prepare,hasRustImage,execute,docker,location,loadPlan} from './isolation.mjs'
 import {homedir} from 'node:os'
 import {dirname,join} from 'node:path'
@@ -136,17 +136,42 @@ export async function start(w,head,id,scope){
    return {id,key,workspaces:w.tasks.map(t=>location(id,t.slot)),status:'queued'}
  }catch(e){writeAtomic(join(dir,'outcome.json'),{status:'preflight_failed',error:fault(e,'spawn')});release(id);throw e}
 }
-export function writeAtomic(file,value){
+export function writeAtomic(file,value,mode=0o666){
  const temp=file+'.'+randomUUID()
- const fd=fs.openSync(temp,'wx')
+ const fd=fs.openSync(temp,'wx',mode)
  try{fs.writeSync(fd,JSON.stringify(value));fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
  try{fs.renameSync(temp,file)}catch(error){try{fs.unlinkSync(temp)}catch{};throw error}
  try{const dir=fs.openSync(dirname(file),'r');try{fs.fsyncSync(dir)}finally{fs.closeSync(dir)}}catch{}
+}
+// Keep IDs out of per-slot metrics, Web events and handoff receipts.
+export async function rememberSession(root,batch,slot,sessionId){
+ const valid=r=>validBatch(r?.batch)&&validSlot(r.slot)&&Number.isSafeInteger(r.at)&&r.at>0&&
+   typeof r.sessionId==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(r.sessionId)&&Object.keys(r).length===4
+ const entry={sessionId,batch,slot,at:Date.now()}
+ if(!valid(entry))return false
+ const file=join(root,'recent-sessions.json')
+ for(let i=0;i<100;i++){
+   const saved=locked(root,()=>{
+     const info=fs.lstatSync(file,{throwIfNoEntry:false})
+     if(info&&(!info.isFile()||info.nlink!==1||info.size>262144))throw Error('SESSION_INDEX_INVALID')
+     const rows=info?JSON.parse(fs.readFileSync(file,'utf8')):[]
+     if(!Array.isArray(rows)||rows.length>128||!rows.every(valid))throw Error('SESSION_INDEX_INVALID')
+     writeAtomic(file,[entry,...rows.filter(r=>r.sessionId!==sessionId)].slice(0,128),0o600)
+     return true
+   })
+   if(saved)return true
+   await new Promise(resolve=>setTimeout(resolve,25))
+ }
+ throw Error('SESSION_INDEX_BUSY')
 }
 async function measure(w,id,head,t,cid,exit,expectedRules){
  const {key,slot}=location(id,t.slot)
  const r=(await probe(w.project,key,head,[slot],cid,exit!==undefined)).slots[slot]
  if(exit!==undefined){
+   const sid=r.sessionId
+   delete r.sessionId
+   try{r.sessionRecorded=r.sessions===1&&await rememberSession(state,id,slot,sid)}
+   catch{r.sessionRecorded=false}
    r.rulesVerified=!!expectedRules&&expectedRules===r.rulesHash
    delete r.rulesHash
    r.note=captureNote(id,t,r)
@@ -163,7 +188,8 @@ async function measure(w,id,head,t,cid,exit,expectedRules){
      r.flags.push('rules_changed')
      r.error=fault({code:'RULES_CHANGED',message:'本槽规则缺失或与下发版本不一致，保留现场'},'rules')
    }
-   r.gitAudit=r.rulesVerified&&r.gitVerified&&r.sessions===1&&!r.uncommitted&&r.changed>0&&r.outside===0&&exit===0?'verified':'review'
+   if(!r.sessionRecorded)r.flags.push('session_id_missing')
+   r.gitAudit=r.sessionRecorded&&r.rulesVerified&&r.gitVerified&&r.sessions===1&&!r.uncommitted&&r.changed>0&&r.outside===0&&exit===0?'verified':'review'
  }
  return r
 }

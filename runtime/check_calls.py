@@ -11,7 +11,9 @@ def phase(calls,peak):
 
 class Meter:
     """Read complete ledger lines only. Keep aggregate counts, never save tool payloads."""
-    def __init__(self,home):
+    def __init__(self,home,*,effort='high'):
+        self.effort=effort
+        self.timeout=None
         self.base=home/'sessions'
         self.calls=self.peak=self.offset=self.last=0
         self.path=None
@@ -75,15 +77,21 @@ class Meter:
         return 'warn' if self.early and stage=='normal' else stage
 
     def poll(self,final=False):
+        self.timeout=None
         try:stage=self.read()
         except (ValueError,TypeError,OSError,KeyError,AttributeError):return 'invalid'
         if stage=='stop':return stage
         if self.unmatched:return 'invalid'
         if final:
             if self.partial or self.pending or not self.calls:return 'invalid'
-        elif (time.monotonic()-self.last_usage>=600 or
-              not self.pending and time.monotonic()-self.last_progress>=180):
-            return 'invalid'
+        else:
+            now=time.monotonic()
+            # Ultra can spend more than three minutes on one response. Grant extra
+            # time only after verified usage, never for startup or malformed input.
+            idle=360 if self.effort=='ultra' and self.calls and self.peak and not self.partial else 180
+            if now-self.last_usage>=600:self.timeout='USAGE_TIMEOUT'
+            elif not self.pending and now-self.last_progress>=idle:self.timeout='PROGRESS_TIMEOUT'
+            if self.timeout:return 'invalid'
         return stage
 
     def receipt(self,stage):
