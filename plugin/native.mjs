@@ -203,7 +203,7 @@ export function apply(ctx,config={}){
  service.on('error',error=>record(error.code||'DASHBOARD_SPAWN_FAILED'))
  service.on('exit',(code,signal)=>record(code,signal))
  ctx.effect(()=>()=>{if(service.exitCode===null&&!service.killed)service.kill()},'pirten: dashboard')
-  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.9.7',pid:process.pid,at:Date.now()}))
+  writeFileSync(join(dir,'active.json'),JSON.stringify({version:'2.9.8',pid:process.pid,at:Date.now()}))
   return
  }
  registerTools(ctx,ctx.tools)

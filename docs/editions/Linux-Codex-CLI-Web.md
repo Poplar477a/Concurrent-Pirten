@@ -1,6 +1,6 @@
-# Pirten 0.1.1 · Linux 版 Codex CLI
+# Pirten 0.1.2 · Linux 版 Codex CLI
 
-**Codex 插件 1.3.1** · 终端与网页面板。
+**Codex 插件 1.3.2** · 终端与网页面板。
 
 需要 Node.js 22.5 以上、Python 3.11 以上、Git 和支持本地插件市场的 Codex CLI。临时面板账号需要 `keyutils` 和用户密钥环，隔离任务需要本地 Docker。
 

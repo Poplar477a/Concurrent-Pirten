@@ -5,6 +5,7 @@ import {randomBytes,createHash} from 'node:crypto'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {location,docker,input,loadPlan,images} from './isolation.mjs'
+import {cooldown} from './lifecycle.mjs'
 import {policy,seats,validId} from './limits.mjs'
 import {fail,redact} from './safety.mjs'
 import {digest,rememberSession} from './core.mjs'
@@ -143,6 +144,12 @@ export function allowedFile(owned,path){
   return a===b||b.startsWith(a+'/')
  })
 }
+function checkRecovery(state,account,metrics){
+ if(cooldown(state,account)>0)fail('RATE_LIMITED','账号仍在暂停或限流等待期')
+ if(['REVIEW_REQUIRED','SESSION_LIMIT','MODEL_MISMATCH'].includes(metrics.providerFailure?.code))
+  fail('REPAIR_NOT_ALLOWED','当前会话需要复核或交接，不能原地补发')
+}
+
 export function validateSlotRead(read,{metrics,loc,owned,base,expectedHead,range}){
  if(!read||read.ok!==true)fail('SLOT_READ_FAILED','无法读取封存槽位现场')
  if(!read.runtime?.budget||!read.runtime?.assignment||!read.hooks||!read.config)fail('RUNTIME_INCONSISTENT','封存槽位运行文件缺失或被替换')
@@ -152,6 +159,8 @@ export function validateSlotRead(read,{metrics,loc,owned,base,expectedHead,range
   fail('SESSION_MISMATCH','封存会话归属与工作槽不一致')
  if(!Number.isInteger(session.calls)||session.calls<(metrics.calls??0))
   fail('SESSION_MISMATCH','会话记录中的调用数低于封存记录，无法确认是同一会话')
+ if(session.calls>=68||read.budget?.peak>=180000||metrics.peakInput>=180000)
+  fail('REPAIR_NOT_ALLOWED','已到交接阈值，请在新会话继续')
  if(!/^[a-f0-9]{40}$/.test(read.head||''))fail('GIT_INVALID','封存工作树 HEAD 无法读取')
  if(!range||!Number.isInteger(range.count))fail('BASE_MISMATCH','封存工作树与基线提交无法关联')
  const dirtyFiles=parseDirty(read.dirty)
@@ -454,6 +463,7 @@ export async function inspectEmergency(batch,slot,{state=defaultState,deps={}}={
    report.git={head:checked.head,expectedHead,recordStale:checked.recordStale,commitsFromBase:range.count,changedFromBase:checked.changedFromBase,dirtyFiles:checked.dirtyFiles}
    report.handoff=checked.handoff
    report.budgetStage=checked.budget?.stage??null
+   checkRecovery(state,account,metrics)
    report.eligible=true
    report.blocked=null
   }finally{await backend.stop(container.name)}
@@ -478,6 +488,7 @@ export async function runEmergency({batch,slot,prompt,state=defaultState,deps={}
   const latest=safeJson(join(state,id,slot+'.final'))?.metrics
   if(!latest?.sealed||latest.released||latest.retiring)fail('SEALED_RELEASED','封存会话已清理或正在清理')
   recoveryExpiry(state,id,slot,latest)
+  checkRecovery(state,account,latest)
   const current=policy(state)
   const occupiedNow=seats(state).length+activeRecords(state,now).length
   if(occupiedNow>=current.limit)

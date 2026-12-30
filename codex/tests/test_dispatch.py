@@ -175,6 +175,20 @@ class Test(unittest.TestCase):
         self.assertEqual(self.dispatch()[1]['state'],'held')
         with self.assertRaisesRegex(ValueError,'REVIEW_PREVIOUS_BATCH'):self.dispatch()
         self.assertTrue((p.HOME/'rate-limit.json').exists())
+    def test_quota_hold_respects_longest_delay_and_manual_confirmation(self):
+        self.result.update(error='RATE_LIMIT',retryAfter=120,patch='')
+        self.dispatch()
+        until=self.call('doctor')['quotaUntil']
+        self.assertGreater(until,0)
+        with patch.object(p.time,'time',return_value=until-1):
+            p.hold_quota(None)
+            with self.assertRaisesRegex(ValueError,'RATE_LIMIT_PAUSED'):
+                self.call('resume-quota','confirmed')
+        with patch.object(p.time,'time',return_value=until):
+            with self.assertRaisesRegex(ValueError,'CONFIRM_QUOTA_FIRST'):
+                self.call('resume-quota')
+            self.assertFalse(self.call('resume-quota','confirmed')['paused'])
+        self.assertFalse((p.HOME/'rate-limit.json').exists())
     def test_short(self):
         self.result.update(calls=17,sessionRecorded=True,sealedAt=123)
         self.result["budget"]["calls"]=17

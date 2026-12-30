@@ -44,8 +44,8 @@ npm run check
 回到源码根目录。下面的路径用于本地构建，不会上传附件。
 
 ~~~sh
-python -B tools/build_editions.py ./dist --release 0.1.1
-python -B tools/verify_release.py ./dist --release 0.1.1 --report ./dist/validation.json
+python -B tools/build_editions.py ./dist --release 0.1.2
+python -B tools/verify_release.py ./dist --release 0.1.2 --report ./dist/validation.json
 ~~~
 
 验包工具在临时目录测试安装与入口。追加 `--image` 和本机可信镜像的完整 ID 可启用 Docker 离线测试。分平台运行时，Windows 加上 `--windows-only`，Linux 加上 `--linux-only`。

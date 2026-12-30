@@ -444,6 +444,17 @@ def doctor(cfg):
         "accountLimit":cfg.get("accountLimit"),"operatorUntil":operator_until(cfg),"credentialPresent":bool(cfg.get("webAccount") or os.getenv("PIRTEN_API_KEY") or
         (os.name=="nt" and (HOME/"free.dpapi").is_file())),"cli":True}
 
+def quota_until():
+    file=HOME/'rate-limit.json'
+    until=read(file).get('until',0) if file.exists() else 0
+    check(type(until) is int and until>=0,'BAD_QUOTA_HOLD')
+    return until
+
+def hold_quota(delay):
+    now=int(time.time())
+    seconds=delay if type(delay) is int and 0<=delay<=99999999 else 0
+    write(HOME/'rate-limit.json',dict(at=now,until=max(quota_until(),now+seconds if seconds else 0)))
+
 def stream_state():
     file=HOME/"transport.json"
     return read(file) if file.exists() else {"paused":False,"events":[]}
@@ -560,9 +571,8 @@ def run_snapshot(repo,state,cfg,plan,smoke,parent,archive):
                 with mutex:record_stream(batch.name,slot,result["error"],int(time.time()))
                 update(i,streamFailure=result["error"],replayAllowed=False)
             if meter:update(i,budget=meter)
-            if result.get("error")=="RATE_LIMIT":
-                stop.set()
-                write(HOME/"rate-limit.json",{"at":int(time.time())})
+            if result.get("error")=="RATE_LIMIT" or (result.get('providerFailure') or {}).get('code')=='RATE_LIMIT':
+                with mutex:hold_quota(result.get('retryAfter'))
             body=result.get("body","")
             if SECRET.search(body.encode()):
                 update(i,handoffFindings=findings(body.encode()))
@@ -712,10 +722,12 @@ def records(repo,state,args,cfg=None):
         check(item['state']=='blocked' or item.get('short'),'REPAIR_NOT_NEEDED')
         check(retention.seal_path(HOME,ref).is_file(),'NO_SEALED_SESSION')
         meter=item.get('budget') or {}
-        check(item.get('error') not in ('RATE_LIMIT','AUTH_DENIED','RULES_CHANGED','SENSITIVE_HANDOFF','SENSITIVE_PATCH','OUTSIDE_OWNERSHIP')
-              and type(ref['calls']) is int and 0<ref['calls']<86 and type(ref['peak']) is int and 0<ref['peak']<225000
+        check((item.get('providerFailure') or {}).get('code') not in ('REVIEW_REQUIRED','SESSION_LIMIT','MODEL_MISMATCH')
+              and item.get('error') not in ('AUTH_DENIED','RULES_CHANGED','SENSITIVE_HANDOFF','SENSITIVE_PATCH','OUTSIDE_OWNERSHIP')
+              and type(ref['calls']) is int and 0<ref['calls']<68 and type(ref['peak']) is int and 0<ref['peak']<180000
               and meter.get('calls')==ref['calls'] and meter.get('peak')==ref['peak']
               and meter.get('pendingTools')==meter.get('unmatchedTools')==0,'REPAIR_NOT_ALLOWED')
+        check(not (HOME/'rate-limit.json').exists(),'RATE_LIMIT_PAUSED')
         local_engine()
         sealed=retention.lookup(HOME,ref,cfg['image'],command)
         check(not sealed.get('usedBy'),'REPAIR_ALREADY_STARTED')
@@ -867,7 +879,7 @@ def main():
             check(stream_state()["paused"],"NO_TRANSPORT_HOLD")
             write(HOME/"transport.json",{"paused":False,"events":[]})
         return {"transportHold":False,"dispatched":False}
-    if args.action=="doctor":return {**doctor(dict(cfg,_checkNetwork=args.network)),"transportHold":stream_state()["paused"],"paused":(HOME/"rate-limit.json").exists(),"profile":str(cfgfile)}
+    if args.action=="doctor":return {**doctor(dict(cfg,_checkNetwork=args.network)),"transportHold":stream_state()["paused"],"paused":(HOME/"rate-limit.json").exists(),"quotaUntil":quota_until(),"profile":str(cfgfile)}
     if args.action=="limit":
         check(args.value and args.value.isdecimal() and 1<=int(args.value)<=32,"INVALID_LIMIT")
         with lockfile(HOME/"active.lock"):
@@ -876,7 +888,9 @@ def main():
         return {"limit":cfg["limit"]}
     if args.action=="resume-quota":
         check(args.value=="confirmed","CONFIRM_QUOTA_FIRST")
-        with lockfile(HOME/"active.lock"):(HOME/"rate-limit.json").unlink(missing_ok=True)
+        with lockfile(HOME/"active.lock"):
+            check(time.time()>=quota_until(),"RATE_LIMIT_PAUSED")
+            (HOME/"rate-limit.json").unlink(missing_ok=True)
         return {"paused":False}
     if args.action in ("next","emergency"):
         check(args.batch and args.receipt,"READ_HANDOFF")

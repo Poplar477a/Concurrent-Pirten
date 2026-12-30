@@ -1,13 +1,13 @@
 # 下载与升级
 
-从 [0.1.1 正式版发布页](https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/0.1.1) 下载一个 ZIP 和同页的 `Pirten-SHA256SUMS.txt`。包内包含安装脚本和使用说明。宿主应用、账号和 Docker 镜像需自行准备。
+从 [0.1.2 正式版发布页](https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/0.1.2) 下载一个 ZIP 和同页的 `Pirten-SHA256SUMS.txt`。包内包含安装脚本和使用说明。宿主应用、账号和 Docker 镜像需自行准备。
 
 | 平台与界面 | ZIP 文件 | 安装步骤 |
 | --- | --- | --- |
-| Windows · DSH 原生插件 | `Pirten-Windows-DeepSeekHarness-0.1.1.zip` | [PowerShell](editions/Windows-DeepSeekHarness.md) |
-| Windows · Codex 终端与网页 | `Pirten-Windows-Codex-CLI-Web-0.1.1.zip` | [PowerShell](editions/Windows-Codex-CLI-Web.md) |
-| Linux · Codex 终端与网页 | `Pirten-Linux-Codex-CLI-Web-0.1.1.zip` | [Shell](editions/Linux-Codex-CLI-Web.md) |
-| Linux · Codex 纯终端 | `Pirten-Linux-Codex-CLI-CLI-0.1.1.zip` | [Shell](editions/Linux-Codex-CLI-CLI.md) |
+| Windows · DSH 原生插件 | `Pirten-Windows-DeepSeekHarness-0.1.2.zip` | [PowerShell](editions/Windows-DeepSeekHarness.md) |
+| Windows · Codex 终端与网页 | `Pirten-Windows-Codex-CLI-Web-0.1.2.zip` | [PowerShell](editions/Windows-Codex-CLI-Web.md) |
+| Linux · Codex 终端与网页 | `Pirten-Linux-Codex-CLI-Web-0.1.2.zip` | [Shell](editions/Linux-Codex-CLI-Web.md) |
+| Linux · Codex 纯终端 | `Pirten-Linux-Codex-CLI-CLI-0.1.2.zip` | [Shell](editions/Linux-Codex-CLI-CLI.md) |
 
 ## 核对文件
 
@@ -16,13 +16,13 @@
 **PowerShell 7**
 
 ~~~powershell
-Get-FileHash .\Pirten-Windows-Codex-CLI-Web-0.1.1.zip -Algorithm SHA256
+Get-FileHash .\Pirten-Windows-Codex-CLI-Web-0.1.2.zip -Algorithm SHA256
 ~~~
 
 **Linux**
 
 ~~~sh
-sha256sum Pirten-Linux-Codex-CLI-Web-0.1.1.zip
+sha256sum Pirten-Linux-Codex-CLI-Web-0.1.2.zip
 ~~~
 
 ## 安装或升级
@@ -31,7 +31,7 @@ sha256sum Pirten-Linux-Codex-CLI-Web-0.1.1.zip
 2. 将 ZIP 完整解压到新目录。DSH 关闭宿主后直接安装。Codex 换目录升级时，先在**新目录**执行下方[卸载命令](#卸载)解除旧市场注册，再按上表安装。首次安装跳过卸载步骤。
 3. 保留 Codex 的新解压目录。重开宿主会话，核对当前账号、并发上限和项目配置。Windows 首次安装请先看[常见问题](troubleshooting.md#windows)。
 
-发行版 0.1.1 包含 DSH 插件 2.9.7 和 Codex 插件 1.3.1。升级后，已有容器按[原封存期限](session-retention.md)保留。
+发行版 0.1.2 包含 DSH 插件 2.9.8 和 Codex 插件 1.3.2。升级后，已有容器按[原封存期限](session-retention.md)保留。
 
 ## 卸载
 

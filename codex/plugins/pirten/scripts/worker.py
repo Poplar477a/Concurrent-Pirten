@@ -115,6 +115,7 @@ def process(root,resume=None):
     meter=Meter(home,effort=task.get("effort","high"))
     error=None
     provider_failure=None
+    delay=None
     sid=None
     if task["smoke"]:
         (work/task["files"][0]).write_text("offline check\n",encoding="ascii")
@@ -203,15 +204,15 @@ def process(root,resume=None):
                 if digest()!=proof:error="RULES_CHANGED"
                 log.seek(max(0,log.tell()-65536))
                 tail=log.read()
-                provider_failure=terminal_error(home,terminal_start) or classify_stderr(tail)
+                provider_failure,delay=retry.observe(home,terminal_start,tail)
             # Local integrity, budget and incomplete-tool stops never restart a CLI.
-            healthy=meter.poll() not in ('invalid','stop') and not (meter.partial or meter.pending or meter.unmatched)
+            healthy=meter.poll() not in ('invalid','stop','handoff','commit') and not (meter.partial or meter.pending or meter.unmatched)
             if not exitcode and not provider_failure and meter.calls<=calls_before:
                 error='NO_NEW_USAGE'
             if (not exitcode and not provider_failure) or error or not healthy:
                 break
             reason=provider_failure['code'] if provider_failure else 'CODEX_EXIT_'+str(abs(exitcode))
-            if not retry.failure(reason,(provider_failure or {}).get('status'),retry_after(tail)):
+            if not retry.failure(reason,(provider_failure or {}).get('status'),delay):
                 break
             print(json.dumps(dict(meter.receipt(meter.read()),retry=retry.snapshot())),flush=True)
             while time.time()*1000 < retry.row['nextRetryAt']:
@@ -248,6 +249,7 @@ def process(root,resume=None):
     diff=git("diff","--cached","--binary","--no-ext-diff","--no-textconv","--no-renames",base,"--")
     check(len(diff)<=4*1024*1024,"PATCH_TOO_LARGE")
     return dict(version=version,budget=meter.receipt('offline' if task['smoke'] else final_stage),calls=meter.calls,peak=meter.peak,error=error,providerFailure=provider_failure,body=body,
+                retryAfter=delay if provider_failure and provider_failure['code']=='RATE_LIMIT' else None,
                 patch=base64.b64encode(diff).decode(),retry=retry.snapshot() if not task["smoke"] else None)
 
 if __name__=="__main__":

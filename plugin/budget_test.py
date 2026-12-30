@@ -9,7 +9,7 @@ from unittest.mock import patch
 import uuid
 
 import budget
-from provider_error import RetryPolicy, read_retry, valid_retry
+from provider_error import RetryPolicy, read_retry, valid_retry, classify_stderr, select_failure
 from budget import Meter,counter_meter,allowed,phase,run,hooks
 
 class Budget(unittest.TestCase):
@@ -232,25 +232,51 @@ class RetryState(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=32) as pool:
             self.assertEqual(list(pool.map(observe,range(32))),[n%6 for n in range(32)])
 
+    def test_refusals_override_transient_failures_and_never_schedule(self):
+        temporary=classify_stderr(b'ERROR: HTTP 503')
+        for message,code in [
+            ('400 密钥前置拦截','UPSTREAM_CREDENTIAL_REJECTED'), ('HTTP 400','HTTP_400'),
+            ('HTTP 401','AUTH_DENIED'), ('HTTP 403','AUTH_DENIED'),
+            ('403 Codex 自动审批','AUTO_REVIEW_DENIED'), ('HTTP 403 codex-auto-review','AUTO_REVIEW_DENIED'),
+            ('HTTP 429','RATE_LIMIT'), ('待核实','REVIEW_REQUIRED'), ('暂挂','REVIEW_REQUIRED'),
+            ('达到会话上限','SESSION_LIMIT'), ('推理密文缺失','HISTORY_INVALID'),
+            ('模型不一致','MODEL_MISMATCH'), ('certificate error','NETWORK_TLS')]:
+            with self.subTest(code=code):
+                row=classify_stderr(('ERROR: '+message+'\nERROR: stream disconnected before completion').encode())
+                self.assertEqual(row['code'],code)
+                self.assertEqual(select_failure(temporary,row),row)
+                self.assertEqual(select_failure(row,temporary),row)
+                policy=RetryPolicy()
+                self.assertFalse(policy.failure(code,row['status'],300))
+                self.assertEqual(policy.snapshot(),dict(state='stopped',attempts=0,limit=5,
+                    error=code,status=row['status'],nextRetryAt=0))
+                self.assertTrue(valid_retry(policy.snapshot()))
+                with self.assertRaisesRegex(ValueError,'RETRY_STATE'):policy.started()
+        policy=RetryPolicy()
+        self.assertFalse(policy.failure('HTTP 500 REDACTED',600))
+        self.assertEqual(policy.row['error'],'CODEX_EXIT_UNKNOWN')
+        self.assertFalse(RetryPolicy().failure('STREAM_SEND',429))
+        self.assertTrue(RetryPolicy().failure('HTTP_408',408))
+
     def test_only_a_waiting_retry_may_start(self):
         policy = RetryPolicy()
         with self.assertRaisesRegex(ValueError, 'RETRY_STATE'):
             policy.started()
         with patch('time.time', return_value=1000):
             for attempt in range(5):
-                self.assertTrue(policy.failure('HTTP 500 REDACTED', 600, retry_after=0))
+                self.assertTrue(policy.failure('HTTP_503', 503, retry_after=0))
                 waiting = policy.snapshot()
                 self.assertEqual(waiting, dict(state='waiting', attempts=attempt, limit=5,
-                    error='CODEX_EXIT_UNKNOWN', status=None, nextRetryAt=1000000+1000*2**attempt))
+                    error='HTTP_503', status=503, nextRetryAt=1000000+1000*2**attempt))
                 policy.started()
                 self.assertEqual(policy.snapshot(), dict(waiting, state='retrying',
                                                          attempts=attempt+1, nextRetryAt=0))
                 with self.assertRaisesRegex(ValueError, 'RETRY_STATE'):
                     policy.started()
-        self.assertFalse(policy.failure('RATE_LIMIT', 429, retry_after=100))
+        self.assertFalse(policy.failure('HTTP_503', 503, retry_after=100))
         policy.finish(False)
         self.assertEqual(policy.snapshot(), dict(limit=5, attempts=5, state='exhausted',
-                                                 error='RATE_LIMIT', status=429, nextRetryAt=0))
+                                                 error='HTTP_503', status=503, nextRetryAt=0))
         with self.assertRaisesRegex(ValueError, 'RETRY_STATE'):
             policy.started()
         self.assertTrue(valid_retry(policy.snapshot()))
@@ -272,6 +298,9 @@ if n >= len(plan['steps']):
     sys.exit(0)  # The extra launch is already recorded.
 step = plan['steps'][n]
 sid = plan['sid']
+if step.get('no_session'):
+    print('ERROR:', step['error'], 'REDACTED', file=sys.stderr)
+    sys.exit(17)
 ledger = home/'sessions'/('rollout-'+sid+'.jsonl')
 with ledger.open('a') as out:
     if not out.tell():
@@ -388,28 +417,28 @@ class SupervisorRetry(unittest.TestCase):
         return row
 
     def test_six_real_executions_and_one_retry_limit(self):
-        code = self.supervise(dict(error='HTTP 400', usage=[]), dict(error='HTTP 401', usage=[9424]),
-                              dict(error='HTTP 403'), dict(error='HTTP 429 Retry-After: 12'),
+        code = self.supervise(dict(error='HTTP 500', usage=[]), dict(error='HTTP 502', usage=[9424]),
+                              dict(error='HTTP 503'), dict(error='HTTP 504 Retry-After: 12'),
                               dict(error='stream disconnected before completion'), dict(error='HTTP 503'))
         self.assertEqual(code, 17)
         self.assertEqual(len(self.launches), 6)
         self.assertEqual(self.starts, [1000, 1001, 1003, 1007, 1019, 1035])
         self.assertIsNone(self.before[0])
         self.assertEqual([(r['state'], r['attempts'], r['error']) for r in self.before[1:]], [
-            ('waiting', 0, 'HTTP_400'), ('waiting', 1, 'AUTH_DENIED'), ('waiting', 2, 'AUTH_DENIED'),
-            ('waiting', 3, 'RATE_LIMIT'), ('waiting', 4, 'STREAM_DISCONNECTED')])
+            ('waiting', 0, 'HTTP_500'), ('waiting', 1, 'HTTP_502'), ('waiting', 2, 'HTTP_503'),
+            ('waiting', 3, 'HTTP_504'), ('waiting', 4, 'STREAM_DISCONNECTED')])
         self.assertEqual((self.receipt['calls'], self.receipt['peak']), (5, 9424))
         self.assertEqual(self.retry, dict(state='exhausted', attempts=5, limit=5, error='HTTP_503',
                                           status=503, nextRetryAt=0))
 
-    def test_exhausted_probe_projects_only_the_safe_provider_fields(self):
+    def test_stopped_probe_projects_only_the_safe_provider_fields(self):
         failure = dict(error='HTTP 400 credential_filter', usage=[])
-        self.assertEqual(self.supervise(*[failure]*6), 17)
+        self.assertEqual(self.supervise(failure), 17)
         row = self.probe()
         self.assertEqual(row['sessionId'], self.sid)
         self.assertEqual(row['providerFailure'], dict(code='UPSTREAM_CREDENTIAL_REJECTED',
                                                     status=400, source='stderr', retryable=False))
-        self.assertEqual((self.receipt['calls'], self.retry['state']), (0, 'exhausted'))
+        self.assertEqual((self.receipt['calls'], self.retry['state']), (0, 'stopped'))
 
     def test_emergency_sixth_execution_recovers_with_existing_usage_and_one_id(self):
         self.command = ['codex', 'exec', '--effort', 'high', 'resume', '-o', 'last_message', self.sid, '-']
@@ -417,24 +446,45 @@ class SupervisorRetry(unittest.TestCase):
         meta = dict(type='session_meta', payload=dict(id=self.sid, cwd=str(Path.cwd())))
         usage = dict(type='token_usage_record', payload=dict(usage=dict(input_tokens=8000)))
         ledger.write_text(json.dumps(meta)+'\n'+json.dumps(usage)+'\n')
-        failures = [dict(error='unknown CLI error', usage=[])]*4
-        code = self.supervise(dict(error='unknown CLI error', usage=[7000]), *failures, dict(usage=[200]))
+        failures = [dict(error='HTTP 502', usage=[])]*4
+        code = self.supervise(dict(error='HTTP 502', usage=[7000]), *failures, dict(usage=[200]))
         self.assertEqual(code, 0)
         self.assertEqual((self.receipt['calls'], self.receipt['peak'], self.receipt['lastInput']), (3, 8000, 200))
-        self.assertEqual(self.retry, dict(state='recovered', attempts=5, limit=5, error='CODEX_EXIT_17',
-                                          status=None, nextRetryAt=0))
+        self.assertEqual(self.retry, dict(state='recovered', attempts=5, limit=5, error='HTTP_502',
+                                          status=502, nextRetryAt=0))
 
     def test_success_clears_current_provider_error_in_probe(self):
-        self.assertEqual(self.supervise(dict(error='HTTP 429 Retry-After: 3', usage=[]), dict()), 0)
-        self.assertEqual(self.retry, dict(state='recovered', attempts=1, limit=5, error='RATE_LIMIT',
-                                          status=429, nextRetryAt=0))
+        self.assertEqual(self.supervise(dict(error='HTTP 503 Retry-After: 3', usage=[]), dict()), 0)
+        self.assertEqual(self.retry, dict(state='recovered', attempts=1, limit=5, error='HTTP_503',
+                                          status=503, nextRetryAt=0))
         row = self.probe()
         self.assertEqual(row['sessionId'], self.sid)
         self.assertFalse({'providerFailure', 'providerDenied', 'retryAfter', 'streamFailure'} & row.keys())
 
-    def test_exhausted_probe_uses_the_last_error_after_an_earlier_rate_limit(self):
-        self.assertEqual(self.supervise(dict(error='HTTP 429'),*[dict(error='HTTP 500')]*5),17)
-        self.assertEqual(self.probe()['providerFailure']['code'],'HTTP_500')
+    def test_rate_limit_stops_instead_of_consuming_remaining_attempts(self):
+        self.assertEqual(self.supervise(dict(error='HTTP 500'),dict(error='HTTP 429 Retry-After: 123')),17)
+        row=self.probe()
+        self.assertEqual(row['providerFailure']['code'],'RATE_LIMIT')
+        self.assertEqual(row['retryAfter'],123)
+        self.assertEqual((self.retry['state'],self.retry['nextRetryAt']),('stopped',0))
+
+    def test_rejection_before_session_creation_preserves_reason(self):
+        self.assertEqual(self.supervise(dict(error='HTTP 400 密钥前置拦截',no_session=True)),17)
+        row=self.probe()
+        self.assertEqual((row['sessions'],self.receipt['calls'],self.retry['state']),(0,0,'stopped'))
+        self.assertEqual(row['providerFailure']['code'],'UPSTREAM_CREDENTIAL_REJECTED')
+
+    def test_rate_limit_does_not_inherit_a_previous_delay(self):
+        self.assertEqual(self.supervise(dict(error='HTTP 503 Retry-After: 10'),dict(error='HTTP 429')),17)
+        self.assertNotIn('retryAfter',self.probe())
+
+    def test_auto_review_stops_immediately(self):
+        self.assertEqual(self.supervise(dict(error='HTTP 403 codex-auto-review')),17)
+        self.assertEqual(self.probe()['providerFailure']['code'],'AUTO_REVIEW_DENIED')
+
+    def test_handoff_never_starts_another_process(self):
+        self.assertEqual(self.supervise(dict(error='HTTP 503',usage=[100]*68)),17)
+        self.assertEqual((self.receipt['stage'],self.retry['state']),('handoff','stopped'))
 
     def test_successful_resume_requires_new_usage(self):
         self.assertEqual(self.supervise(dict(error='HTTP 500'),dict(usage=[])),79)

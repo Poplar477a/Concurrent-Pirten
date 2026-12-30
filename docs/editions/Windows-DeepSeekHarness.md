@@ -1,6 +1,6 @@
-# Pirten 0.1.1 · Windows 版 DeepSeek Harness
+# Pirten 0.1.2 · Windows 版 DeepSeek Harness
 
-**DSH 2.9.7** · 原生插件与网页面板，包含离线 Zod 依赖。
+**DSH 2.9.8** · 原生插件与网页面板，包含离线 Zod 依赖。
 
 需要已初始化的 DSH 桌面配置、PowerShell 7、Node.js 22.5 以上、Git 和 Python。运行隔离任务还需要本地 Docker、隔离仓和 `plugin/isolation.mjs` 指定的镜像。
 

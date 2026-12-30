@@ -1,6 +1,6 @@
-# Pirten 0.1.1 · Windows 版 Codex CLI
+# Pirten 0.1.2 · Windows 版 Codex CLI
 
-**Codex 插件 1.3.1** · 终端与网页面板。
+**Codex 插件 1.3.2** · 终端与网页面板。
 
 需要 PowerShell 7、Node.js 22.5 以上、Python 3.11 以上、Git 和支持本地插件市场的 Codex CLI。隔离任务还需要 Docker Desktop 的 Linux 容器引擎。
 

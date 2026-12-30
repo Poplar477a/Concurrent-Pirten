@@ -36,6 +36,9 @@ index = len(log.read_text().splitlines()) if log.exists() else 0
 with log.open('a') as out:
     print(json.dumps([args, prompt]), file=out)
 step = plan['steps'][index]
+if step.get('no_session'):
+    print('ERROR:', step['error'], 'REDACTED', file=sys.stderr)
+    sys.exit(17)
 ledger = home/'sessions'/('rollout-'+sid+'.jsonl')
 completed = set()
 if args[-3:] == ['resume', sid, '-']:
@@ -130,8 +133,12 @@ class WorkerRetry(unittest.TestCase):
         with patch.object(worker, 'RetryPolicy', return_value=self.policy), redirect_stdout(io.StringIO()) as output:
             result = worker.process(self.root, resume)
         events = [json.loads(line) for line in output.getvalue().splitlines()]
-        self.session, = [row for row in events if 'sessionId' in row]
-        self.assertEqual(self.session['sessionId'], self.sid)
+        sessions = [row for row in events if 'sessionId' in row]
+        if steps[0].get('no_session'):
+            self.assertEqual(sessions,[])
+        else:
+            self.session, = sessions
+            self.assertEqual(self.session['sessionId'], self.sid)
         meters = [pirten.safe_meter(row) for row in events if 'stage' in row]
         self.waiting = [m for m in meters if m['retry']['state'] == 'waiting']
         self.assertEqual(meters[-1]['retry'], result['retry'])
@@ -156,9 +163,9 @@ class WorkerRetry(unittest.TestCase):
 
     def test_six_processes_share_one_budget_across_failure_categories(self):
         result = self.execute(
-            dict(error='HTTP 400', tokens=9424, tool=True),
-            dict(error='HTTP 401'), dict(error='HTTP 403'),
-            dict(error='HTTP 429 Retry-After: 13'), dict(error='HTTP 503'),
+            dict(error='HTTP 500', tokens=9424, tool=True),
+            dict(error='HTTP 502'), dict(error='HTTP 503'),
+            dict(error='HTTP 504 Retry-After: 13'), dict(error='HTTP 503'),
             dict(error='stream disconnected before completion'))
         self.assertEqual(len(self.launches), 6)
         self.assertEqual([(r['state'], r['attempts']) for r in self.before],
@@ -168,8 +175,8 @@ class WorkerRetry(unittest.TestCase):
                          [(n, 9424) for n in range(1, 6)])
         self.assertEqual([(r['attempts'], r['error'], r['status'], r['nextRetryAt'])
                           for r in (m['retry'] for m in self.waiting)], [
-            (0, 'HTTP_400', 400, 1001000), (1, 'AUTH_DENIED', 401, 1003000),
-            (2, 'AUTH_DENIED', 403, 1007000), (3, 'RATE_LIMIT', 429, 1020000),
+            (0, 'HTTP_500', 500, 1001000), (1, 'HTTP_502', 502, 1003000),
+            (2, 'HTTP_503', 503, 1007000), (3, 'HTTP_504', 504, 1020000),
             (4, 'HTTP_503', 503, 1036000)])
         self.assertEqual((result['calls'], result['peak'], result['budget']['callsToStop']), (6, 9424, 80))
         self.assertEqual((self.root/'repo/result.txt').read_text(), 'once\n')
@@ -179,13 +186,13 @@ class WorkerRetry(unittest.TestCase):
         self.assertEqual(result['retry'], dict(limit=5, attempts=5, state='exhausted',
                                                error='STREAM_DISCONNECTED', status=None, nextRetryAt=0))
 
-    def test_zero_usage_rejections_exhaust_without_inventing_calls(self):
+    def test_zero_usage_rejections_stop_without_inventing_calls(self):
         failure = dict(calls=0, error='unknown CLI error',
                        terminal=dict(status=400, message='credential_filter REDACTED'))
-        result = self.execute(*[failure]*6)
+        result = self.execute(failure)
         self.assertEqual((result['calls'], result['peak']), (0, 0))
         self.assertFalse(result['budget']['usageHealthy'])
-        self.assertEqual((result['retry']['state'], result['retry']['attempts']), ('exhausted', 5))
+        self.assertEqual((result['retry']['state'], result['retry']['attempts']), ('stopped', 0))
         self.assertEqual(result['providerFailure'], dict(code='UPSTREAM_CREDENTIAL_REJECTED',
                                                        status=400, source='task_complete', retryable=False))
         self.assertEqual(result['error'], 'UPSTREAM_CREDENTIAL_REJECTED')
@@ -200,23 +207,23 @@ class WorkerRetry(unittest.TestCase):
         self.assertEqual(len(self.before), 3)
         self.assertEqual(self.policy.snapshot()['attempts'], 1)
 
-    def test_recovery_after_zero_usage_and_unknown_exit(self):
+    def test_recovery_after_zero_usage_and_transient_failure(self):
         result = self.execute(
-            dict(calls=0, error='HTTP 503', terminal=dict(status=400, message='credential_filter REDACTED')),
-            dict(calls=0, error='unknown CLI error'), dict(tokens=812))
+            dict(calls=0, error='HTTP 503', terminal=dict(status=502)),
+            dict(calls=0, error='HTTP 504'), dict(tokens=812))
         self.assertEqual([(m['calls'], m['retry']['error']) for m in self.waiting],
-                         [(0, 'UPSTREAM_CREDENTIAL_REJECTED'), (0, 'CODEX_EXIT_17')])
+                         [(0, 'HTTP_502'), (0, 'HTTP_504')])
         self.assertEqual((result['calls'], result['peak']), (1, 812))
         self.assertIsNone(result['error'])
         self.assertIsNone(result['providerFailure'])
         self.assertEqual(result['retry'], dict(limit=5, attempts=2, state='recovered',
-                                               error='CODEX_EXIT_17', status=None, nextRetryAt=0))
+                                               error='HTTP_504', status=504, nextRetryAt=0))
 
     def test_emergency_cannot_use_previous_usage_as_new_progress(self):
         first = self.execute(dict(tool=True, tokens=321))
         self.assertIsNone(first['error'])
         resume = dict(self.session, slot='task2', calls=1, peak=321)
-        result = self.execute(dict(calls=0, error='HTTP 401', tool=True), dict(calls=0), resume=resume)
+        result = self.execute(dict(calls=0, error='HTTP 503', tool=True), dict(calls=0), resume=resume)
         self.assertEqual((result['error'], result['calls'], result['peak']), ('NO_NEW_USAGE', 1, 321))
         self.assertEqual((result['retry']['state'], result['retry']['attempts']), ('stopped', 1))
         self.assertIsNone(result['providerFailure'])
@@ -228,8 +235,33 @@ class WorkerRetry(unittest.TestCase):
         self.assertEqual(result['calls'], 1)
         self.assertEqual(result['retry']['state'], 'stopped')
 
+    def test_rate_limit_overrides_transient_terminal_error(self):
+        result=self.execute(dict(error='HTTP 502'),dict(error='HTTP 429 Retry-After: 95',terminal=dict(status=503)))
+        self.assertEqual((result['error'],result['retryAfter']),('RATE_LIMIT',95))
+        self.assertEqual((result['retry']['attempts'],result['retry']['state']),(1,'stopped'))
+        self.assertEqual(len(self.waiting),1)
+
+    def test_quota_delay_from_terminal_event_only(self):
+        result=self.execute(dict(error='HTTP 503',terminal=dict(status=429,retry_after=120)))
+        self.assertEqual((result['error'],result['retryAfter']),('RATE_LIMIT',120))
+        self.assertEqual(self.waiting,[])
+
+    def test_rejection_before_session_creation_preserves_reason(self):
+        result=self.execute(dict(error='HTTP 400 密钥前置拦截',no_session=True))
+        self.assertEqual((result['calls'],result['retry']['attempts'],result['retry']['state']),(0,0,'stopped'))
+        self.assertEqual(result['error'],'UPSTREAM_CREDENTIAL_REJECTED')
+
+    def test_auto_review_is_not_replayed(self):
+        result=self.execute(dict(error='HTTP 403 codex-auto-review',calls=0))
+        self.assertEqual(result['error'],'AUTO_REVIEW_DENIED')
+        self.assertEqual((result['retry']['attempts'],self.waiting),(0,[]))
+
+    def test_handoff_stops_before_restart(self):
+        result=self.execute(dict(tokens=180000, error='HTTP 503'))
+        self.assertEqual((result['budget']['stage'],result['retry']['state']),('handoff','stopped'))
+
     def test_budget_stop_survives_restart(self):
-        result = self.execute(dict(calls=85, error='HTTP 500'), dict(error='HTTP 500'))
+        result = self.execute(dict(calls=1, error='HTTP 500'), dict(calls=85,error='HTTP 500'))
         self.assertEqual((result['calls'], result['error']), (86, 'BUDGET_STOP'))
         self.assertEqual((result['retry']['attempts'], result['retry']['state']), (1, 'stopped'))
 

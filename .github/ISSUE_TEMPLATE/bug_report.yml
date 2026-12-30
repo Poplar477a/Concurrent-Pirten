@@ -40,7 +40,7 @@ body:
     attributes:
       label: 发行版本或源码提交
       description: 优先填写 ZIP 文件名中的发行版本。相同的插件版本可能对应不同发行包。
-      placeholder: "例如 0.1.1 或 Git 提交短哈希"
+      placeholder: "例如 0.1.2 或 Git 提交短哈希"
   - type: textarea
     id: reproduction
     attributes:

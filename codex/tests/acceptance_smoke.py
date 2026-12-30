@@ -14,7 +14,7 @@ parser.add_argument('--installed', action='store_true')
 options = parser.parse_args()
 plugin = Path(__file__).resolve().parents[1]/'plugins/pirten/scripts/pirten.py'
 if options.installed:
-    plugin = Path.home()/'.codex/plugins/cache/pirten-local/pirten/1.3.1/scripts/pirten.py'
+    plugin = Path.home()/'.codex/plugins/cache/pirten-local/pirten/1.3.2/scripts/pirten.py'
 sha = lambda value: hashlib.sha256(value).hexdigest()
 
 for object_format in ('sha1', 'sha256'):

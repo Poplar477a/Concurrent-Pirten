@@ -232,11 +232,13 @@ def checkpoint(tmp,m):
           '### 边界\n禁止扩大文件范围、重复派发、重置工作树或推送。\n')
     with note.open('a',encoding='utf8') as f:f.write(info)
 
-def save(tmp,m,stage):
+def save(tmp,m,stage,retry_after=None):
     target=tmp/'budget.json'
     f=target.with_suffix('.'+str(os.getpid())+'.tmp')
     with f.open('x') as out:
-        json.dump(m.receipt(stage),out)
+        receipt=m.receipt(stage)
+        if retry_after is not None:receipt['retryAfter']=retry_after
+        json.dump(receipt,out)
     f.replace(target)
     if stage in ('handoff','commit','stop'):checkpoint(tmp,m)
 
@@ -314,23 +316,23 @@ def run(home,tmp,cmd):
                     log.seek(max(0,log.tell()-262144))
                     tail=log.read()
                     sys.stderr.write(tail.decode('utf8','replace'))
-                    failure=namespace['terminal_error'](home,checkpoint) or namespace['classify_stderr'](tail)
+                    failure,delay=retry.observe(home,checkpoint,tail)
                 stage=m.poll(final=True)
-                save(tmp,m,stage)
-                healthy=m.poll() not in ('invalid','stop') and not (m.partial or m.pending or m.unmatched)
+                save(tmp,m,stage,delay if failure and failure['code']=='RATE_LIMIT' else None)
+                healthy=m.poll() not in ('invalid','stop','handoff','commit') and not (m.partial or m.pending or m.unmatched)
                 if p.returncode==0 and not failure and m.calls<=calls_before:
                     retry.row.update(error='NO_NEW_USAGE',status=None)
                     retry.finish(False);publish();save(tmp,m,'invalid')
                     return 79
                 if (p.returncode==0 and not failure) or cancelled or not healthy:
-                    retry.finish(p.returncode==0 and stage not in ('stop','invalid'));publish()
-                    return 79 if cancelled else p.returncode or {'stop':78,'invalid':79}.get(stage,0)
+                    retry.finish(p.returncode==0 and not failure and stage not in ('stop','invalid'));publish()
+                    return 79 if cancelled else p.returncode or {'stop':78,'invalid':79}.get(stage,1 if failure else 0)
                 sid=namespace['resume_identity'](home,Path.cwd())
                 if not sid or proof is None or namespace['rules_fingerprint'](pinned)!=proof:
                     retry.finish(False);publish()
                     return p.returncode or 1
                 code=failure['code'] if failure else 'CODEX_EXIT_'+str(abs(p.returncode))
-                if not retry.failure(code,(failure or {}).get('status'),namespace['retry_after'](tail)):
+                if not retry.failure(code,(failure or {}).get('status'),delay):
                     publish()
                     return p.returncode or 1
                 publish()

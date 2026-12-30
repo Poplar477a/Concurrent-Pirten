@@ -5,7 +5,7 @@
 <p align="center"><strong>并行开发，逐项审阅。</strong> 每个工作槽独立运行，交回补丁、测试结果和调用记录。</p>
 
 <p align="center">
-  <a href="https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/0.1.1"><strong>下载 0.1.1 正式版</strong></a>　·　
+  <a href="https://github.com/Poplar477a/Concurrent-Pirten/releases/tag/0.1.2"><strong>下载 0.1.2 正式版</strong></a>　·　
   <a href="docs/editions.md">安装与升级</a>　·　
   <a href="docs/README.md">使用文档</a>　·　
   <a href="docs/troubleshooting.md">常见问题</a>　·　
@@ -32,7 +32,7 @@
 
 1. **看计划**　独立任务可并行，修改同一文件的任务分阶段执行。实际并发受账号、仓库和任务数限制，最多 32 路。
 2. **看进度**　通过网页或[终端面板](docs/editions/terminal.md)查看队列、占用和调用量。实际派发会消耗模型额度。
-3. **看结果**　逐槽核对交接正文、Git 补丁和测试结果。遇到中断，先检查[原会话能否恢复](docs/session-retention.md)。
+3. **看结果**　逐槽核对交接正文、Git 补丁和测试结果。遇到 400、403 或 429，先查[错误与重试](docs/retries.md)。断线后检查[原会话能否恢复](docs/session-retention.md)。
 
 ## 参与开发
 

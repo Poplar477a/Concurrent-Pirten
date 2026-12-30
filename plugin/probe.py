@@ -1,7 +1,7 @@
 import sys, json, subprocess, hashlib, re
 from pathlib import Path
 from session_metrics import usage
-from provider_error import classify_stderr, terminal_error, read_retry, valid_failure
+from provider_error import classify_stderr, terminal_error, read_retry, valid_failure, select_failure, retry_after
 
 def git(root,*args):
     return subprocess.check_output(["git","--no-optional-locks","-C",str(root),*args],
@@ -112,6 +112,9 @@ def apply_budget(row,gov,capture):
         if type(gov.get(name))==int and gov[name]>=0:row[name]=gov[name]
     for name in ('earlyWarning','usageHealthy'):
         if type(gov.get(name))==bool:row[name]=gov[name]
+    delay=gov.get('retryAfter')
+    if (row.get('retry') or {}).get('error')=='RATE_LIMIT' and type(delay) is int and 0<=delay<=99999999:
+        row['retryAfter']=delay
     if capture:
         complete=(row.get('governor') and all(type(gov.get(k))==int and gov[k]>=0
                    for k in ('calls','peak','pendingTools','unmatchedTools'))
@@ -123,14 +126,12 @@ def classify_error(line,row):
     # Preserve transport diagnostics and Retry-After without returning raw text.
     failure=classify_stderr(line)
     if not failure:return
-    previous=row.get('providerFailure') or {}
-    if previous.get('code') not in ('RATE_LIMIT','AUTH_DENIED') or failure['code']=='RATE_LIMIT':
-        row['providerFailure']=failure
+    if select_failure(failure,row.get('providerFailure')) is not failure:return
+    row['providerFailure']=failure
     status=failure.get('status')
-    if status and row.get('providerDenied') not in (401,403,429):
-        row['providerDenied']=status
-        delay=re.search(rb'retry[-_ ]after[ =:]+(\d{1,6})\b',line.lower())
-        if delay:row['retryAfter']=int(delay[1])
+    if status:row['providerDenied']=status
+    delay=retry_after(line)
+    if delay is not None:row['retryAfter']=delay
     stream={'STREAM_DECODE':'DECODE','STREAM_SEND':'SEND','STREAM_DISCONNECTED':'DISCONNECTED'}.get(failure['code'])
     if stream:row['streamFailure']=stream
 
@@ -199,12 +200,15 @@ def main():
                     if failure['status']:row['providerDenied']=failure['status']
                     stream={'STREAM_DECODE':'DECODE','STREAM_SEND':'SEND','STREAM_DISCONNECTED':'DISCONNECTED'}.get(failure['code'])
                     if stream:row['streamFailure']=stream
-            if not retry and err.is_file() and not err.is_symlink():
+            if not retry and err.is_file() and not err.is_symlink() and err.stat().st_nlink==1:
                 with err.open("rb") as log:
                     log.seek(max(0,err.stat().st_size-131072))
-                    for line in log.read().splitlines():classify_error(line,row)
+                    for line in log.read(131072).splitlines():classify_error(line,row)
             terminal=None if recovered else terminal_error(home/(key+'-'+slot))
-            if terminal and (retry or (row.get('providerFailure') or {}).get('code') not in ('RATE_LIMIT','AUTH_DENIED')):
+            current=row.get('providerFailure')
+            # The supervisor already selected this attempt's error. Only restore matching evidence.
+            if retry and current and terminal and current['code']!=terminal['code']:terminal=None
+            if terminal and select_failure(terminal,current) is terminal:
                 row['providerFailure']=terminal
                 if terminal.get('status'):row['providerDenied']=terminal['status']
             row["gitVerified"]=False

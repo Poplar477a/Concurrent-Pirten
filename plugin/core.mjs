@@ -89,7 +89,7 @@ export async function probe(projectName,key='',base='',slots=[],cid,capture=fals
  const child=run('docker.exe',['exec','-i',target,'python3','-',projectName,branchFor(projectName),key,base,...slots,...(capture?['--handoff']:[])],{windowsHide:true,timeout:45000,maxBuffer:2e6})
  child.child.stdin.on('error',()=>{})
  const source=file=>fs.readFileSync(new URL(file,import.meta.url),'utf8')
- child.child.stdin.end(source('./probe.py').replace('from session_metrics import usage',()=>source('./session_metrics.py')).replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure',()=>source('./provider_error.py')))
+ child.child.stdin.end(source('./probe.py').replace('from session_metrics import usage',()=>source('./session_metrics.py')).replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure, select_failure, retry_after',()=>source('./provider_error.py')))
  return JSON.parse((await child).stdout)
 }
 export function bindAccount(scope){
@@ -128,7 +128,7 @@ export async function start(w,head,id,scope){
    fs.mkdirSync(dir)
    const series=scope.sequence?{batch:scope.sequence.batch,previous:scope.sequence.prior.length,
      remaining:scope.sequence.remaining.length,fixed:scope.sequence.fixed}:undefined
-   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.7',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
+   fs.writeFileSync(join(dir,'plan.json'),JSON.stringify({account:scope.account,provider:scope.provider,pluginVersion:'2.9.8',channel:scope.channel,layout:scope.layout,series,w:{project:w.project,parallel:w.parallel,tasks:w.tasks.map(({slot})=>({slot}))},head,key,version:2}))
  },state),'账号变更或忙碌，停止派发')
  try{
    const worker=spawn(process.execPath,[join(import.meta.dirname,'worker.mjs'),id],{windowsHide:true,detached:true,stdio:'ignore'})
@@ -394,16 +394,17 @@ export async function work(id,io={}){
             metrics.flags.push('model_unverified')
           }
           if(run.error){metrics.executionError=run.error;metrics.flags.push(run.timedOut?'execution_timeout':'execution_error')}
-          if(metrics.providerFailure?.code==='UPSTREAM_CREDENTIAL_REJECTED'||metrics.providerDenied||exit!==0&&!metrics.calls&&!issue&&!metrics.streamFailure){
+          const refusal=['UPSTREAM_CREDENTIAL_REJECTED','AUTO_REVIEW_DENIED','REVIEW_REQUIRED','SESSION_LIMIT','HISTORY_INVALID','MODEL_MISMATCH'].includes(metrics.providerFailure?.code)
+          if(refusal||metrics.providerDenied||exit!==0&&!metrics.calls&&!issue&&!metrics.streamFailure){
             const status=metrics.providerDenied
             if(status===429)hold(root,account,metrics.retryAfter)
-            const reason=metrics.providerFailure?.code==='UPSTREAM_CREDENTIAL_REJECTED'?'upstream_credential_rejected':status===429?'rate_limited':[401,403].includes(status)?'auth_failed':status>=500?'upstream_error':status?'provider_denied':'startup_error'
+            const reason=metrics.providerFailure?.code==='UPSTREAM_CREDENTIAL_REJECTED'?'upstream_credential_rejected':status===429?'rate_limited':[401,403].includes(status)?'auth_failed':status>=500?'upstream_error':status||refusal?'provider_denied':'startup_error'
             metrics.error=fault({code:reason,status,exit,retryAfter:metrics.retryAfter,message:reason,detail:status?'HTTP '+status:undefined,retryable:false,cause:run.error},'provider')
             metrics.gitAudit='review'
             metrics.flags.push(reason)
             pauseBatch(slot,reason,[401,403].includes(metrics.providerDenied)?'blocked_auth':'needs_review')
           }
-          annotateStream(metrics,exit,metrics.streamFailure)
+          if(!refusal)annotateStream(metrics,exit,metrics.streamFailure)
           if(metrics.error?.code==='STREAM_INTERRUPTED'){
             try{
               const guard=recordFailure(root,plan.scope,id,slot,metrics.streamFailure)

@@ -5,8 +5,13 @@ const states = {
 }
 
 const providerReasons = {
-  UPSTREAM_CREDENTIAL_REJECTED: '上游因检测到疑似凭据而拒绝请求',
-  RATE_LIMIT: '服务端限流',
+  UPSTREAM_CREDENTIAL_REJECTED: '疑似凭据被拦截，请先隔离敏感内容，勿重复提交或误撤回',
+  RATE_LIMIT: '服务端限流，请等待额度恢复',
+  AUTO_REVIEW_DENIED: 'Codex 自动审批被拒，请关闭自动审批并由本人确认',
+  REVIEW_REQUIRED: '暂挂或待核实，请先完成复核',
+  SESSION_LIMIT: '会话接近或达到上限，请交接到新会话',
+  HISTORY_INVALID: '请核对完整会话历史与推理密文',
+  MODEL_MISMATCH: '会话模型不一致，切换模型请新开会话',
   AUTH_DENIED: '认证或权限被拒绝',
   STREAM_DECODE: '响应体解码失败',
   STREAM_SEND: '请求发送失败，受理状态未知',

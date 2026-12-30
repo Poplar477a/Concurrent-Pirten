@@ -36,6 +36,21 @@ test('provider evidence distinguishes credential filtering from ordinary HTTP 40
   assert.doesNotMatch(unknown, /REDACTED/)
 })
 
+test('stopped slots explain the next action without guessing why a 403 occurred', () => {
+  const message = (code, status) => errorView({
+    providerFailure: {...rejected, code, status},
+    retry: {...retry, state: 'stopped', error: code, status}
+  })
+  assert.match(message('AUTO_REVIEW_DENIED', 403), /已停止.*本人确认/)
+  assert.doesNotMatch(message('AUTH_DENIED', 403), /自动审批/)
+  assert.match(message('UPSTREAM_CREDENTIAL_REJECTED', 400), /隔离.*误撤回/)
+  assert.match(message('RATE_LIMIT', 429), /等待额度恢复/)
+  assert.match(message('REVIEW_REQUIRED', null), /先完成复核/)
+  assert.match(message('SESSION_LIMIT', null), /交接到新会话/)
+  assert.match(message('HISTORY_INVALID', null), /推理密文/)
+  assert.match(message('MODEL_MISMATCH', null), /切换模型/)
+})
+
 test('a final worker stop and the earlier retry cause remain distinct', () => {
   const text = errorView({error: 'RULES_CHANGED', retry: {...waiting, state: 'stopped', nextRetryAt: 0}})
   assert.match(text, /已停止.*RULES_CHANGED.*此前失败.*RATE_LIMIT.*HTTP 429/)

@@ -432,6 +432,24 @@ test('reconcile and CLI compare terminal runs by ID, filter slots and read sidec
  assert.deepEqual(rows[1],expected.rows[0])
 })
 
+test('emergency respects account cooldown, pending review and handoff limits',async t=>{
+ const fix=makeState(),{state,id,dir}=fix
+ t.after(()=>rmSync(state,{recursive:true,force:true}))
+ const {deps}=fakeBackend(fix)
+ const file=join(dir,'task7.final'),original=JSON.parse(fs.readFileSync(file,'utf8'))
+ const run=()=>runEmergency({batch:id,slot:'task7',state,deps})
+ const hold=join(state,'hold-original-'+(Date.now()+60000))
+ fs.writeFileSync(hold,'')
+ assert.equal((await inspectEmergency(id,'task7',{state,deps})).blocked,'RATE_LIMITED')
+ await assert.rejects(run,{code:'RATE_LIMITED'})
+ fs.unlinkSync(hold)
+ for(const delta of [{providerFailure:{code:'REVIEW_REQUIRED'}},{peakInput:180000}]){
+  fs.writeFileSync(file,JSON.stringify({...original,metrics:{...original.metrics,...delta}}))
+  assert.equal((await inspectEmergency(id,'task7',{state,deps})).blocked,'REPAIR_NOT_ALLOWED')
+  await assert.rejects(run,{code:'REPAIR_NOT_ALLOWED'})
+ }
+})
+
 test('seats and stale active records count against the shared cap',async()=>{
  const fix=makeState(),id=fix.id
  fs.writeFileSync(join(fix.state,'seat-0'),id)

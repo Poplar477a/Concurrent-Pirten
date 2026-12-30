@@ -31,7 +31,7 @@ node plugin/emergency.mjs list --all
 node plugin/emergency.mjs inspect 批次前缀 task7
 ~~~
 
-确认原任务未完成、容器和会话匹配、额度允许后，才运行下列命令。它会请求模型并占用当前账号的并发名额。
+先核对[错误与重试](retries.md)中的恢复条件，确认任务未完成、容器和会话匹配、冷却已结束且额度允许，再运行下列命令。它会请求模型并占用当前账号的并发名额。
 
 ~~~powershell
 node plugin/emergency.mjs run 批次前缀 task7

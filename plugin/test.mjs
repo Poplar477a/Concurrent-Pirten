@@ -410,7 +410,7 @@ test('resume launcher reads its own exit status, not the first pass receipt',asy
 })
 
 test('isolated worktree reads only the terminal per-slot regular handoff, never a shared or linked file',async()=>{
- const source=fs.readFileSync(new URL('./probe.py',import.meta.url),'utf8').replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure','').split('def main():')[0]
+ const source=fs.readFileSync(new URL('./probe.py',import.meta.url),'utf8').replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure, select_failure, retry_after','').split('def main():')[0]
  await dockerShell('python3 -I -B -',source+String.raw`
 import tempfile,os
 with tempfile.TemporaryDirectory() as d:
@@ -452,7 +452,7 @@ test('real CLI receives both worker instructions and writes missing handoff on o
  w.tasks[0].slot='task1'
  const t=compile(w)[0]
  const source=name=>fs.readFileSync(new URL(name,import.meta.url),'utf8').replaceAll('\r\n','\n')
- const data={...location('a'.repeat(64),t.slot),...workerRules(t.slot),...t,project:w.project,provider:'free',probe:source('probe.py').split('def main():')[0].replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure',''),prepare:source('prepare.py'),budget:source('budget.py'),contentSafety:source('content_safety.py'),providerError:source('provider_error.py'),runner:source('slot.sh')}
+ const data={...location('a'.repeat(64),t.slot),...workerRules(t.slot),...t,project:w.project,provider:'free',probe:source('probe.py').split('def main():')[0].replace('from session_metrics import usage','').replace('from provider_error import classify_stderr, terminal_error, read_retry, valid_failure, select_failure, retry_after',''),prepare:source('prepare.py'),budget:source('budget.py'),contentSafety:source('content_safety.py'),providerError:source('provider_error.py'),runner:source('slot.sh')}
  const result=await dockerShell('python3 -I -B -c '+quote(source('verify-worker.py')),JSON.stringify(data),{timeout:65000,pids:512})
  const row=JSON.parse(result.stdout)
  assert.equal(row.rulesHash,data.rulesHash)
@@ -571,6 +571,18 @@ test('stream failures preserve dirty and committed slots and allow siblings alre
    assert.equal(cp.commitCount,n===0?0:1)
    assert.equal(cp.dirtyCount,n===0?1:0)
  }
+})
+test('a pending review without an HTTP status wins over transport diagnostics',async()=>{
+ const p=planFor(1),f=harness(p,{execute:async()=>({exit:1})})
+ const measure=f.io.measure
+ const providerFailure={code:'REVIEW_REQUIRED',status:null,source:'stderr',retryable:false}
+ f.io.measure=async(...args)=>({...await measure(...args),providerFailure,streamFailure:'DECODE'})
+ await work(p.id,f.io)
+ const {metrics}=JSON.parse(fs.readFileSync(join(f.dir,'slot00.final')))
+ assert.deepEqual(metrics.providerFailure,providerFailure)
+ assert.equal(metrics.error.code,'provider_denied')
+ assert.equal(metrics.error.retryable,false)
+ assert.equal(metrics.archived,undefined)
 })
 test('provider and hard stop take precedence over matching stream text',async()=>{
  for(const [status,expected] of [[401,'auth_failed'],[429,'rate_limited'],[524,'upstream_error'],[null,'BUDGET_STOP']]){
